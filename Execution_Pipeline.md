@@ -136,7 +136,7 @@ Before sensing, the arm is moved to the home configuration to prevent it from bl
 
 For each of the 7x7 = 49 XY grid points at each Z level (147 total rays):
 - Cast a ray from the camera to the grid point.
-- Check if the first-hit body is: the target, an occluder, or the robot arm.
+- Check if the first-hit body is: the target, or ANY non-target non-ignored body (#99 -- previously only checked one specific occluder).
 
 **Step 3 -- Outcome determination:**
 
@@ -168,7 +168,9 @@ A 6-step choreographed sequence:
 - If contact IK fails, the function returns `None`, triggering a replan.
 
 **Constraint attachment:**
-`p.createConstraint(parentBodyUniqueId=robot_id, childBodyUniqueId=object_id, jointType=JOINT_FIXED)` welds the object to the end-effector. This is not friction-based grasping -- it is a rigid attachment that holds regardless of object size or weight. See [Design Decisions](Design_Decisions) for the rationale.
+`p.createConstraint(parentBodyUniqueId=robot_id, childBodyUniqueId=object_id, jointType=JOINT_FIXED)` welds the object to the end-effector. The constraint uses the **actual** relative transform between the EE link and the object body at constraint creation time (computed via `p.invertTransform`/`multiplyTransforms`), not the planned grasp offset (#98). This prevents the object from being "pulled" into the planned position by corrective constraint forces.
+
+This is not friction-based grasping -- it is a rigid attachment that holds regardless of object size or weight. See [Design Decisions](Design_Decisions) for the rationale.
 
 The function returns the `constraint_id` so the caller can release it during place.
 
@@ -191,10 +193,19 @@ After placing:
 - 30 physics settling steps allow the object to stabilize.
 - `env.update_object_positions()` syncs all positions.
 - `belief.occluders_moved[occluder_id] = destination_boxel_id` is recorded.
+- Note: the `BoxelRegistry` is NOT recomputed after relocation (#44 accepted simplification). Shadow AABBs remain stale but body-ID detection compensates.
 
 ---
 
 ## Replanning Logic
+
+### State Refresh Before Replan
+
+Before each replan (plan_count > 1), the following state is refreshed from the current physical world:
+
+- **`shadow_occluder_map`**: Recomputed via `compute_shadow_blockers()` using camera raycasting to find all current blockers (#73).
+- **`los_safe_free_spaces`**: Recomputed via `compute_los_safe_free_spaces()` to exclude free-space boxels that would block camera LOS to remaining shadows (#100).
+- **Init fact order**: Shuffled via `random.shuffle()` so FastDownward's deterministic tie-breaking explores different shadows across replans (#101).
 
 ### BeliefState Updates
 

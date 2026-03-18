@@ -76,7 +76,7 @@ For each boxel in the registry:
 |------------|-------------|
 | SHADOW | `(Boxel shadow_id)`, `(is_shadow shadow_id)` |
 | OBJECT | `(Boxel obj_id)`, `(is_object obj_id)`, `(Obj obj_id)` |
-| FREE_SPACE | `(Boxel free_id)`, `(is_free_space free_id)` |
+| FREE_SPACE | `(Boxel free_id)`, `(is_free_space free_id)` -- **only if the boxel is in `los_safe_free_spaces`** (#100). Free-space boxels that would block the camera's LOS to any shadow are excluded to prevent the planner from placing occluders where they would re-block shadows. |
 
 #### Know-If (KIF) Facts
 
@@ -119,6 +119,10 @@ The planner does not directly manipulate view facts. Instead, it relies on deriv
 #### Target Declaration
 
 - `(Obj target_name)` -- the target is declared as an object the planner can reason about picking.
+
+#### Init Fact Shuffling (#101)
+
+After all facts are assembled, the init list is shuffled via `random.shuffle()`. This ensures FastDownward's deterministic tie-breaking explores different shadows across replans, preventing the pipeline from always trying the same shadow first regardless of where the target actually is.
 
 ---
 

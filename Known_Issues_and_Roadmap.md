@@ -33,6 +33,17 @@ The following issues have been fixed and archived to `archive/CODEBASE_AUDIT_RES
 | #82 | Silent IK failures in execution | `execute_pick()`/`execute_place()` abort and trigger replan on IK failure. |
 | #86 | PDDL state drift after pick/place | Execution reads actual PyBullet joint state after every action. |
 
+### Tier 0 -- PDDL-Critical (completed 2026-03-18)
+
+| Issue | Description | Resolution |
+|-------|-------------|------------|
+| #98 | Constraint pulls object into planned grasp offset | `createConstraint` now uses actual EE-to-object transform at constraint time via `p.invertTransform`/`multiplyTransforms`. |
+| #99 | Single-occluder sensing false negatives | `sense_shadow_raycasting()` counts ALL non-target bodies as blockers, not just one specific occluder. |
+| #100 | LOS-unaware free-space placement | `compute_los_safe_free_spaces()` uses ray-AABB intersection to filter free-space boxels that would block camera LOS to shadows. |
+| #101 | Deterministic shadow selection | Init facts shuffled via `random.shuffle()`; grasp Z-offsets shuffled per `sample_grasp()` call. |
+| #73 | `shadow_occluder_map` goes stale on replan | Map refreshed via `compute_shadow_blockers()` before each replan. |
+| #44 | Stale shadow registry after relocation | Accepted simplification. Body-ID detection compensates for stale AABBs. |
+
 ### Earlier Resolved Issues
 
 | Issue | Description |
@@ -63,11 +74,12 @@ These issues directly block the thesis evaluation and results sections.
 | #76 | **No evaluation framework (PA-1).** No success rate measurement, no planning time collection, no baselines, no experiment runner. The thesis cannot have a Results section without this. | ~1-2 weeks | See PA-1 below |
 | #81 | **Missing recursive object discovery (PA-2).** The proposal claims free space partitioning will recursively discover new objects. The implementation is a single-pass octree. | ~2-3 days or document as future work | [Spatial Reasoning](Spatial_Reasoning) |
 
-### Tier 3b -- Architectural
+### Tier 0 -- Remaining Architectural Issues
 
-| Issue | Description | Effort | Documented In |
-|-------|-------------|--------|---------------|
-| #93 | **Actions are not generic -- hidden sub-actions in execution.** `sense` contains a hidden move; `pick` contains 3 hidden moves + 3 IK solves + gripper control + constraint weld; `place` same pattern. The planner cannot reason about these sub-actions. | ~1-2 weeks | [Design Decisions](Design_Decisions), [Execution Pipeline](Execution_Pipeline) |
+| Issue | Description | Effort | Status |
+|-------|-------------|--------|--------|
+| #95 | **Systemic PDDL state drift.** 4 drift channels -- 3 mitigated (#86, #44, #73). Remaining: within-plan drift when pick→move chains use stale symbolic configs. | ~2-3 weeks | Partially mitigated |
+| #93 | **Actions are not generic -- hidden sub-actions in execution.** `sense` contains a hidden move; `pick` contains 3 hidden moves + 3 IK solves + constraint weld; `place` same pattern. Requires PDDL domain decomposition. | ~1-2 weeks | Open |
 
 ### Tier 4 -- Deferrable
 
@@ -75,9 +87,7 @@ These are accepted simplifications or fidelity improvements.
 
 | Issue | Description | Status | Documented In |
 |-------|-------------|--------|---------------|
-| #44 | Shadows not recomputed after occluder relocation -- stale registry. | Accepted. Raycasting by body ID compensates. | [Spatial Reasoning](Spatial_Reasoning) |
-| #73 | `shadow_occluder_map` goes stale on replan. | Low impact. Derived predicates compensate. | [Planning System](Planning_System) |
-| #59 | Objects fly away on first grasp -- constraint-based grasping. | Accepted. Friction grasping is a fidelity improvement, not correctness fix. | [Design Decisions](Design_Decisions) |
+| #59 | Objects fly away on first grasp -- constraint-based grasping. | Accepted. Snap artifact reduced by #98 (actual transform). | [Design Decisions](Design_Decisions) |
 | #77 | Object dimensions exceed gripper capacity (0.15 m cubes vs 0.08 m max opening). | Blocks #59. Fix together if pursued. | [Design Decisions](Design_Decisions) |
 
 ### Tier 5 -- Dead Code Inventory
