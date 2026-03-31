@@ -103,13 +103,14 @@ flowchart TD
 | `test_full_pipeline.py` | `BeliefState`, `main`, `execute_pick`, `execute_place` | End-to-end pipeline: planning loop, action execution, sensing, replanning | [Execution Pipeline](Execution_Pipeline) |
 | `visualization.py` | `BoxelVisualizer` | PyBullet debug drawing for boxels (currently disabled) | [Scene Environment](Scene_Environment) |
 | `run_logger.py` | `RunLogger` | Timestamped logging, stdout tee, artefact archiving | [Execution Pipeline](Execution_Pipeline) |
+| `tools/calibrate_debug_camera.py` | CLI utility | Optional helper to align debug camera frusta with PyBullet GUI view | [Scene Environment](Scene_Environment) |
 
 ### PDDL Files
 
 | File | Purpose | Documented In |
 |------|---------|---------------|
 | `pddl/domain_pddlstream.pddl` | TAMP domain: sense, move, pick, place actions; derived predicates for visibility | [PDDL Domain Reference](PDDL_Domain_Reference) |
-| `pddl/stream.pddl` | Stream declarations: sample-grasp, plan-motion, compute-kin | [PDDL Domain Reference](PDDL_Domain_Reference) |
+| `pddl/stream.pddl` | Stream declarations: **sample-grasp**, **plan-motion**, **compute-kin** only; `(boxel_fits ?o ?b)` is emitted in init, not as a stream | [PDDL Domain Reference](PDDL_Domain_Reference) |
 | `pddl/problem_debug.pddl` | Debug export of the static init state (generated at runtime) | [Planning System](Planning_System) |
 
 ### Data Files
@@ -118,8 +119,9 @@ flowchart TD
 |------|---------|
 | `boxel_data.json` | Generated boxel registry (output of each run) |
 | `requirements.txt` | Python dependencies (numpy, pybullet) |
-| `SESSION_HANDOFF.md` | Session handoff notes between development sessions |
-| `CODEBASE_AUDIT.txt` | Open audit issues and codebase policy |
+| `CODEBASE_AUDIT.txt` | Open audit issues (**#1–#13**), policy, and pointers to `archive/` |
+| `faq.html`, `boxel_viewer.html` | Static HTML (FAQ / 3D viewer); not imported by the Python pipeline |
+| `SESSION_HANDOFF.md` | **Local only** — listed in `.gitignore`; not part of the published tree |
 
 ### Archive
 
@@ -136,13 +138,16 @@ The `archive/` directory contains superseded implementations preserved for refer
 | `test_robot_control.py`, `test_pddl_integration.py`, `test_wsl_pddlstream.py`, `test_pybullet.py` | Legacy test scripts |
 | `pddl/domain_boxel_tamp.pddl`, `pddl/problem_template.pddl`, `pddl/problem_generated.pddl` | Old PDDL files |
 | `CODEBASE_AUDIT_RESOLVED.txt` | Archived resolved audit issues |
+| `CODEBASE_AUDIT_DEFERRED.txt` | Deferred / background audit items |
 
 ---
 
 ## File Structure
 
+Markdown wiki pages (**this documentation**) live in a **separate** Git repository (`*.wiki` on GitHub), cloned adjacent to the code repo per `CODEBASE_AUDIT.txt` policy — not under `Semantic_Boxels/wiki/`.
+
 ```
-Semantic_Boxels/
+Semantic_Boxels/                # Main code repository
 ├── boxel_types.py              # Core data structures (Boxel, ObjectInfo, OctreeNode)
 ├── boxel_data.py               # BoxelData, BoxelRegistry, BoxelType enum
 ├── boxel_env.py                # PyBullet environment, scene setup, camera
@@ -155,22 +160,24 @@ Semantic_Boxels/
 ├── test_full_pipeline.py       # Main entry point: planning + execution loop
 ├── visualization.py            # PyBullet debug drawing (disabled)
 ├── run_logger.py               # Timestamped logging service
+├── tools/
+│   └── calibrate_debug_camera.py
 ├── boxel_data.json             # Generated output
 ├── requirements.txt            # Dependencies
 ├── README.md                   # Project overview
-├── CODEBASE_AUDIT.txt          # Open issues
-├── SESSION_HANDOFF.md          # Dev session notes
+├── CODEBASE_AUDIT.txt          # Open issues #1–#13, policy
+├── faq.html                    # FAQ (optional)
+├── boxel_viewer.html           # Viewer (optional)
 ├── pddl/
 │   ├── domain_pddlstream.pddl # TAMP domain (actions + derived predicates)
-│   ├── stream.pddl            # Stream declarations
-│   └── problem_debug.pddl     # Debug problem export
+│   ├── stream.pddl            # Stream declarations (3 streams)
+│   └── problem_debug.pddl     # Debug problem export (generated)
 ├── logs/                       # Auto-generated run logs
 │   └── run_<timestamp>/
-├── archive/                    # Superseded implementations
-│   ├── *.py                   # Old modules
-│   ├── pddl/                  # Old PDDL files
-│   └── CODEBASE_AUDIT_RESOLVED.txt
-└── wiki/                       # This documentation
+└── archive/                    # Superseded implementations + resolved audit
+    ├── ...
+    ├── CODEBASE_AUDIT_RESOLVED.txt
+    └── CODEBASE_AUDIT_DEFERRED.txt
 ```
 
 ---
@@ -183,7 +190,7 @@ The system follows a strict pipeline: perception produces boxels, boxels are reg
 
 ### 2. Streams as Geometry Bridges
 
-PDDLStream's stream abstraction bridges the gap between symbolic planning and geometric reasoning. The three streams (`sample-grasp`, `plan-motion`, `compute-kin`) lazily generate geometric solutions (grasp poses, IK configurations, collision-free trajectories) on demand during symbolic search. This avoids pre-computing the entire geometric space.
+PDDLStream's stream abstraction bridges the gap between symbolic planning and geometric reasoning. The three streams (`sample-grasp`, `plan-motion`, `compute-kin`) lazily generate geometric solutions (grasp poses, IK configurations, collision-free trajectories) on demand during symbolic search. **Placement fitness** `(boxel_fits ?o ?b)` is **not** a stream: valid pairs are precomputed once per problem in `_build_init()` (see [PDDL Domain Reference](PDDL_Domain_Reference), [Known Issues and Roadmap](Known_Issues_and_Roadmap)).
 
 ### 3. Optimistic Planning with Reactive Replanning
 
