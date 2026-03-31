@@ -125,7 +125,7 @@ A demonstration scene with diverse object shapes: cylinders, boxes, and spheres 
 
 ### `scalability_scene(n_occluders, n_targets, seed)`
 
-A randomly generated scene for evaluation experiments. Uses `_random_xy_positions()` with rejection sampling to place objects without overlap. The `seed` parameter ensures reproducibility. Intended for use with the evaluation framework (not yet implemented -- see [Known Issues and Roadmap](Known_Issues_and_Roadmap), #76).
+A randomly generated scene for evaluation experiments. Uses `_random_xy_positions()` with rejection sampling to place objects without overlap. The `seed` parameter ensures reproducibility. Intended for use with the systematic evaluation runner (**open issues #9–#12** — see [Known Issues and Roadmap](Known_Issues_and_Roadmap)); manual runs already use this preset via CLI.
 
 ---
 

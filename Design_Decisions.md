@@ -157,7 +157,9 @@ Switching to friction-based grasping would require:
 - Hardcoded approach/retreat heights (0.10 m, 0.25 m) work reliably for the tabletop scenario.
 - This is a common simplification in TAMP research -- most systems model pick/place as atomic actions with hidden execution details.
 
-**Audit reference:** #93, #79, #82, #86, PF-2, PF-3.
+**Audit reference (2026-03 renumber):** Hidden moves / PDDL–Python scope: **#3** (sense), **#7** (pick), **#8** (place); pragmatic collision-aware sub-moves **#1**. Legacy umbrella **#93** maps to **#3 / #7 / #8**. Resolved items **#79, #82, #86** are in `archive/CODEBASE_AUDIT_RESOLVED.txt`. PF-2, PF-3 label pick/place rows in [PDDL Domain Reference](PDDL_Domain_Reference).
+
+**Open-issue numbering:** Audit uses **#1–#13** as of **2026-03-24**; see mapping in [Known Issues and Roadmap](Known_Issues_and_Roadmap).
 
 ---
 
@@ -183,7 +185,7 @@ Dead methods, unused imports, and unreachable code paths documented in audit iss
 ---
 
 **See Also:**
-- [Known Issues and Roadmap](Known_Issues_and_Roadmap) -- Open issues related to these decisions (#59, #77, #93, PA-1 through PA-6).
+- [Known Issues and Roadmap](Known_Issues_and_Roadmap) -- Open **#1–#13**, proposal gaps **PA-1–PA-6**; friction/gripper scale (**#59 / #77** class) remains deferred in audit archive.
 - [PDDL Domain Reference](PDDL_Domain_Reference) -- The formal model shaped by these decisions.
 - [Execution Pipeline](Execution_Pipeline) -- Where the hidden sub-actions are implemented.
 - [Planning System](Planning_System) -- How optimistic sensing and replanning work in practice.

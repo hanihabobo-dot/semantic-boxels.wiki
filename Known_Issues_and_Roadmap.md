@@ -4,182 +4,170 @@
 
 ## Overview
 
-This page tracks the current state of the codebase audit, summarizes resolved issues, lists open issues by priority tier, documents proposal alignment gaps, and outlines future work. The canonical source for issue details is `CODEBASE_AUDIT.txt` in the repository root; this page provides a navigable overview with cross-references to the relevant wiki pages.
+This page tracks the **current open audit issues (#1–#13)**, proposal alignment gaps (PA-*), and future work. The **canonical** detail, line numbers, and history are in **`CODEBASE_AUDIT.txt`** at the repository root (main code repo). This wiki is a navigable summary with links; it was last aligned with the audit numbering **2026-03-24** and policy updates through **2026-03-31** (e.g. static `boxel_fits`).
+
+**Resolved / deferred detail:** see `archive/CODEBASE_AUDIT_RESOLVED.txt` and `archive/CODEBASE_AUDIT_DEFERRED.txt` in the main repository.
 
 ---
 
-## Resolved Issues
+## Recently addressed (not open)
 
-The following issues have been fixed and archived to `archive/CODEBASE_AUDIT_RESOLVED.txt`. They are listed here for completeness.
-
-### Tier 1 -- Quick Wins (all completed 2026-03-14)
-
-| Issue | Description | Resolution |
-|-------|-------------|------------|
-| #80 | Fake IK fallback (`_heuristic_ik`) allows garbage data | Removed entirely. `BoxelStreams` raises `ValueError` if `robot_id` is `None`. |
-| #83 | Raycasting blind spot -- rays hitting robot arm counted as empty | `sense_shadow_raycasting()` now accepts `robot_id`; robot-arm hits produce `still_blocked`. |
-| #84 | Incomplete magic number cleanup in execution code | Added justification comments for approach/lift heights. |
-| #85 | Dead/commented push code polluting codebase | Removed `sample_push_config`, push action, push stream. |
-
-### Tier 2 -- High Value Fixes (all completed 2026-03-14)
-
-| Issue | Description | Resolution |
-|-------|-------------|------------|
-| #60 | Simulation-wide flickering during planning | Reference-counted `RenderingLock` in `robot_utils.py`. |
-| #67 | `_build_init()` hardcodes targets-only-in-shadows assumption | Added optional `observed_clear_regions` parameter. |
-| #69 | ~30 magic numbers without justification | Justification comments added to all constants. |
-| #78 | Incomplete view-blocking model -- pipeline loops forever | `compute_shadow_blockers()` finds ALL objects blocking each shadow. |
-| #79 | Robot arm blocks sensing during execution | Sense handler moves arm to home before raycasting. |
-| #82 | Silent IK failures in execution | `execute_pick()`/`execute_place()` abort and trigger replan on IK failure. |
-| #86 | PDDL state drift after pick/place | Execution reads actual PyBullet joint state after every action. |
-
-### Tier 0 -- PDDL-Critical (completed 2026-03-18)
-
-| Issue | Description | Resolution |
-|-------|-------------|------------|
-| #98 | Constraint pulls object into planned grasp offset | `createConstraint` now uses actual EE-to-object transform at constraint time via `p.invertTransform`/`multiplyTransforms`. |
-| #99 | Single-occluder sensing false negatives | `sense_shadow_raycasting()` counts ALL non-target bodies as blockers, not just one specific occluder. |
-| #100 | LOS-unaware free-space placement | `compute_los_safe_free_spaces()` uses ray-AABB intersection to filter free-space boxels that would block camera LOS to shadows. |
-| #101 | Deterministic shadow selection | Init facts shuffled via `random.shuffle()`; grasp Z-offsets shuffled per `sample_grasp()` call. |
-| #73 | `shadow_occluder_map` goes stale on replan | Map refreshed via `compute_shadow_blockers()` before each replan. |
-| #44 | Stale shadow registry after relocation | Accepted simplification. Body-ID detection compensates for stale AABBs. |
-
-### Earlier Resolved Issues
-
-| Issue | Description |
-|-------|-------------|
-| #1 | Oracle hiding replaced with AABB containment check |
-| #2 | String-comparison sensing replaced with PyBullet raycasting |
-| #5 | Linear interpolation replaced with RRT-Connect motion planning |
-| #7 | Pick/place now use plan grasp + execution-time IK |
-| #20 | `BoxelStreams` wired into `PDDLStreamPlanner` stream map |
-| #49 | Stream IK failures on replan fixed (seed reset + null-space) |
-| #52 | Move execution uses plan trajectory waypoints |
-| #53 | Push replaced with pick-and-place |
-| #54 | Oracle visibility uses 8-ray AABB check |
-| #57 | Pick configs collide with grasped object -- added `ignored_body_ids` |
-| #58 | Pipeline logging with `RunLogger` |
+| Topic | Notes |
+|-------|--------|
+| **Place fitness (old #102)** | **`(boxel_fits ?o ?b)`** is a **place** precondition. True pairs are **precomputed in `PDDLStreamPlanner._build_init()`** via `BoxelStreams.test_boxel_fits()` (AABB extent comparison). **Not** a PDDLStream test stream — adaptive search had re-invoked a stream combinatorially and dominated runtime. See audit **CODEBASE POLICY — BOXEL_FITS**. |
+| **Shadow blockers (old #78)** | `compute_shadow_blockers()` + `shadow_occluder_map`; **old #73** (*refresh map after place / symbolic alignment*) is **DONE** in the audit — do not treat #73 as an open deferrable item. |
+| **Scene variation (old #55)** | `SceneConfig`, presets, CLI (`--scene`, `--n-occluders`, `--n-targets`, `--seed`); see [Scene Environment](Scene_Environment). Wired for manual runs; **systematic evaluation** is **#9–#12**. |
 
 ---
 
-## Open Issues by Priority Tier
+## Issue number mapping (2026-03-24 restructure)
 
-### Tier 3 -- Thesis-Critical
+Open issues are **#1–#13**. Legacy mapping from the audit:
 
-These issues directly block the thesis evaluation and results sections.
+| New | Old source |
+|-----|------------|
+| #1 | old #106 |
+| #2 | old #103 |
+| #3 | old #93a (sense) |
+| #4 | old #104 |
+| #5 | old #107 |
+| #6 | old #105 |
+| #7 | old #93b (pick) |
+| #8 | old #93c (place) |
+| #9 | old #76a (metrics runner) |
+| #10 | old #76b (uniform baseline) |
+| #11 | old #76c (fixed regions baseline) |
+| #12 | old #76d (scalability) |
+| #13 | old #81 (recursive discovery) |
 
-| Issue | Description | Effort | Documented In |
-|-------|-------------|--------|---------------|
-| #55 | **Hardcoded scene -- no scenario variation.** Scene parameterization infrastructure exists (`SceneConfig`, presets, CLI flags) but no batch evaluation runner uses it. | Partially done | [Scene Environment](Scene_Environment) |
-| #76 | **No evaluation framework (PA-1).** No success rate measurement, no planning time collection, no baselines, no experiment runner. The thesis cannot have a Results section without this. | ~1-2 weeks | See PA-1 below |
-| #81 | **Missing recursive object discovery (PA-2).** The proposal claims free space partitioning will recursively discover new objects. The implementation is a single-pass octree. | ~2-3 days or document as future work | [Spatial Reasoning](Spatial_Reasoning) |
-
-### Tier 0 -- Remaining Architectural Issues
-
-| Issue | Description | Effort | Status |
-|-------|-------------|--------|--------|
-| #95 | **Systemic PDDL state drift.** 4 drift channels -- 3 mitigated (#86, #44, #73). Remaining: within-plan drift when pick→move chains use stale symbolic configs. | ~2-3 weeks | Partially mitigated |
-| #93 | **Actions are not generic -- hidden sub-actions in execution.** `sense` contains a hidden move; `pick` contains 3 hidden moves + 3 IK solves + constraint weld; `place` same pattern. Requires PDDL domain decomposition. | ~1-2 weeks | Open |
-
-### Tier 4 -- Deferrable
-
-These are accepted simplifications or fidelity improvements.
-
-| Issue | Description | Status | Documented In |
-|-------|-------------|--------|---------------|
-| #59 | Objects fly away on first grasp -- constraint-based grasping. | Accepted. Snap artifact reduced by #98 (actual transform). | [Design Decisions](Design_Decisions) |
-| #77 | Object dimensions exceed gripper capacity (0.15 m cubes vs 0.08 m max opening). | Blocks #59. Fix together if pursued. | [Design Decisions](Design_Decisions) |
-
-### Tier 5 -- Dead Code Inventory
-
-Documented and preserved per codebase policy. No action needed.
-
-| Issue | Description | Lines |
-|-------|-------------|-------|
-| #87 | Dead methods/properties across codebase | ~160 lines |
-| #88 | Unused imports (7 statements across 3 files) | ~7 lines |
-| #89 | Unused function parameter (`config` in execute_pick/place) | 2 params |
-| #90 | `BoxelVisualizer` instantiated but never called (intentionally disabled) | ~145 lines |
-| #91 | Dead `CameraObservation` fields (rgb_image, depth_image, point_cloud always None) | 3 fields |
-| #92 | `RunLogger` context manager protocol never used | ~5 lines |
-| #94 | Dead heuristic config rejection loop (unreachable since #80) | ~8 lines |
+**Meta:** Old **#95** (systemic PDDL / physics drift) was **dissolved**; its channels are covered by **#3, #4, #7, #8** plus resolved items in the archive.
 
 ---
 
-## Proposal Alignment Gaps
+## Open issues by priority (canonical #1–#13)
 
-These are features described in the thesis proposal that are missing, simplified, or deviate from the proposal's design.
+Each item is summarized as **one commit** in the audit; efforts and dependencies match `CODEBASE_AUDIT.txt` **SUMMARY**.
 
-| ID | Gap | Proposal Section | Status | Documented In |
-|----|-----|-----------------|--------|---------------|
-| PA-1 | **No evaluation framework.** No metrics, baselines, batch runner, or scene variation. | Section 5 | MISSING -- CRITICAL (#76) | Above |
-| PA-2 | **No recursive object discovery.** Free space partitioning is a single-pass octree. | Section 4.2 | MISSING | [Spatial Reasoning](Spatial_Reasoning) |
-| PA-3 | **KIF design differs.** Single predicate instead of two-predicate `K(p)` / `K(not p)`. | Section 4.4.1 | Documented deviation | [Design Decisions](Design_Decisions) |
-| PA-4 | **Fixed camera for sensing.** Proposal uses robot-mounted sensor with `stream_find_sensing_config`. | Section 4.4.2 | Accepted simplification | [Design Decisions](Design_Decisions) |
-| PA-5 | **No conditional sensing outcomes.** Proposal uses `when found/not_found` branches. | Section 4.4.2 | Accepted deviation (#61) | [Design Decisions](Design_Decisions) |
-| PA-6 | **Only top-down grasps.** No lateral or angled grasps. Limits evaluation scenarios. | Implicit | Known limitation | [Robot Control and Streams](Robot_Control_and_Streams) |
+### TIER 0 — Actionable now (no dependencies)
 
----
+| ID | Title | Effort | Notes |
+|----|--------|--------|--------|
+| **#1** | Execution sub-moves collision-blind | ~1–2 days | `execute_pick` / `execute_place` use `move_robot_smooth` without collision checks; **#1** is the pragmatic fix before full **#7/#8** decomposition. |
+| **#2** | Boxel merge condition incomplete | ~2–3 days | `cell_merger.py` — convex + identical blocking + observability; blocks **#4**, **#6**. |
+| **#3** | Sense: hidden move, no `at_config` in PDDL | ~1–2 days | Arm moves home before raycast; symbolic drift vs **#7** chaining. |
 
-## Future Work
+### TIER 1 — Depends on tier 0 / design
 
-### Evaluation Framework (PA-1, #76)
+| ID | Title | Effort | Depends |
+|----|--------|--------|---------|
+| **#4** | Post-action re-boxelization (stale partition) | ~3–5 days | **#2** |
+| **#5** | Placement may re-block cleared view corridor | ~2–3 days (after design) | — (benefits from **#2**, **#4**) |
+| **#6** | Multi-boxel free-space placement | ~1 week | **#2** |
 
-The highest-priority missing component. Required deliverables:
+### TIER 2 — PDDL redesign (optional for thesis)
 
-- **Batch evaluation runner**: Execute the pipeline across multiple scene configurations with different random seeds.
-- **Metric collection**: Success rate, planning time per plan, total plan cost (number of actions), number of replans.
-- **Scene variation**: Use the existing `scalability_scene()` preset with varying `n_occluders` and `n_targets`.
-- **Baselines**: At minimum, compare against uniform voxelization (fixed-resolution grid) and fixed semantic regions (hand-defined zones).
+| ID | Title | Effort |
+|----|--------|--------|
+| **#7** | Pick: PDDL vs Python scope mismatch | ~1 week |
+| **#8** | Place: PDDL vs Python scope mismatch | ~1 week |
 
-### Recursive Object Discovery (PA-2, #81)
+**#3 / #7 / #8** replace the old umbrella **#93** (“hidden sub-actions”). **#1** mitigates collisions without full **#7/#8**.
 
-The proposal describes a recursive process: after free-space partitioning, if new objects are found within a partition, the process repeats. Implementing this would require:
+### TIER 3 — Thesis evaluation (parallel to code fixes)
 
-1. A perception step inside `FreeSpaceGenerator` to detect objects within free cells.
-2. Re-running shadow calculation for newly detected objects.
-3. Re-running free-space generation with the updated boxel set.
+| ID | Title | Effort | Depends |
+|----|--------|--------|---------|
+| **#9** | Metric collection + experiment runner | ~3–5 days | — |
+| **#10** | Baseline: uniform voxelization | ~3–5 days | **#9** |
+| **#11** | Baseline: fixed semantic regions | ~3–5 days | **#9** |
+| **#12** | Scalability analysis | ~2–3 days | **#9** |
+| **#13** | Recursive object discovery in free space | ~2–3 days | — |
 
-Alternatively, document this as an accepted simplification for the single-camera tabletop scenario where all objects are detected upfront.
-
-### Friction-Based Grasping (#59, #77)
-
-Replacing constraint-based grasping with friction-based grasping requires:
-
-1. Resizing objects to fit in the Panda's 0.08 m gripper opening (#77).
-2. Adjusting grasp Z offsets so fingers contact the object sides.
-3. Setting appropriate `lateralFriction` on objects and gripper shapes.
-4. Testing grip stability across different object shapes.
-
-### Grasp Diversity (PA-6)
-
-Extending `sample_grasp()` to produce lateral and angled grasps would enable handling scenes with:
-
-- Objects near walls or edges.
-- Stacked objects.
-- Objects in narrow gaps.
-
-### Incremental Boxel Recomputation
-
-After relocating an occluder, only the affected shadows and free-space cells need recomputation. Currently the system uses a stale registry (#44). Incremental updates would improve accuracy without the cost of full recomputation.
-
-### Action Decomposition (#93)
-
-Decomposing pick/place into sub-actions in the PDDL domain (approach, grasp, lift as separate actions with their own streams) would allow the planner to:
-
-- Optimize approach/retreat paths.
-- Detect collisions on approach waypoints.
-- Reason about post-action configurations.
-
-The trade-off is 3x more stream evaluations and a more complex domain.
+**Total:** 13 open issues; audit estimates **~7–10 weeks** sequential, less with parallelism.
 
 ---
 
-**See Also:**
-- [Design Decisions](Design_Decisions) -- Rationale for the accepted deviations listed here.
-- [Planning System](Planning_System) -- The replanning architecture that compensates for some of these limitations.
-- [Scene Environment](Scene_Environment) -- Scene parameterization infrastructure (#55).
-- [Architecture Overview](Architecture_Overview) -- Overall system structure.
+## Resolved issues (historical snapshot)
+
+Tier-1 / tier-2 fixes completed **2026-03-14** and earlier are listed in the audit archive (e.g. **#60** RenderingLock, **#78** full shadow blockers, **#79** arm home before sense, **#82** IK failure → replan, **#86** joint state sync, **#80** removal of fake IK). **Earlier** resolved items (#1 oracle, #2 raycasting, RRT motion, stream wiring, etc.) are also **archived** — see **`archive/CODEBASE_AUDIT_RESOLVED.txt`**.
+
+---
+
+## Accepted / background (not the #1–#13 open list)
+
+| Topic | Status |
+|-------|--------|
+| Old **#44** | Stale shadow AABBs after move — accepted; raycasting by body ID mitigates until **#4**. |
+| Dead code **#87–#94** | Preserved per policy; not scheduled for deletion. |
+
+Deferrable narrative and meeting notes live in **`archive/CODEBASE_AUDIT_DEFERRED.txt`**.
+
+---
+
+## Proposal alignment gaps (PA-*)
+
+| ID | Gap | Proposal | Status | Open / wiki |
+|----|-----|-----------|--------|----------------|
+| **PA-1** | Evaluation framework: metrics, baselines, batch runner | §5 | **MISSING — critical** | **#9–#12** |
+| **PA-2** | Recursive object discovery | §4.2 | Missing / optional | **#13** |
+| **PA-3** | KIF: single predicate vs K(p) / K(¬p) | §4.4.1 | Documented deviation | [Design Decisions](Design_Decisions) |
+| **PA-4** | Fixed camera vs robot-mounted sensing | §4.4.2 | Accepted simplification | [Design Decisions](Design_Decisions) |
+| **PA-5** | Conditional sensing branches in PDDL | §4.4.2 | Accepted (reactive replan) | [Design Decisions](Design_Decisions) |
+| **PA-6** | Only top-down grasps | — | Known limitation | [Robot Control and Streams](Robot_Control_and_Streams) |
+
+---
+
+## Future work (from audit)
+
+### Evaluation (**#9–#12**, PA-1)
+
+- Batch runner over seeds and `scalability_scene()` / other presets.
+- Success rate, planning time, action counts, replans → CSV/JSON.
+- Baselines: uniform voxels (**#10**), fixed regions (**#11**), scalability matrix (**#12**).
+
+### Re-boxelization and geometry (**#2, #4**)
+
+- Correct merge (**#2**), then full re-partition after place (**#4**); observation history must survive.
+- **Static init** (`boxel_fits`, `is_free_space`, …) is valid only for one **`plan()`** snapshot; if merge/split ever updates the registry between replans, **rebuild `_build_init()`** (see audit **STATIC GEOMETRY IN INIT**).
+
+### Placement quality (**#5**, **#6**)
+
+- **#5:** destination must not re-block the view corridor (design: stream vs init facts).
+- **#6:** place across multiple adjacent free cells when one cell is too small.
+
+### Execution fidelity (**#1**, **#3**, **#7**, **#8**)
+
+- **#1:** collision-aware approach/lift/retreat.
+- **#3:** explicit `at_config` / move-before-sense in PDDL or dedicated action.
+- **#7 / #8:** decompose pick/place in PDDL (optional).
+
+### Recursive discovery (**#13**, PA-2)
+
+- Octree re-pass when new objects appear in cells; or thesis “future work” for fixed-camera tabletop.
+
+### FOR LATER (audit list)
+
+- Incremental boxel update after place (optimization beyond naive **#4**).
+- Friction grasping / object scale (**#59**, **#77** class — see deferred archive).
+- Push-as-alternative; pick-observe-replace; POMDP baseline after **#9–#12**.
+
+---
+
+## Action decomposition vs collision-aware sub-moves
+
+- **Legacy #93** maps to **#3** (sense), **#7** (pick), **#8** (place).
+- **#1** addresses collision blind spots **without** expanding the PDDL domain.
+- Full **#7/#8** decomposition increases stream load and domain complexity.
+
+---
+
+**See also**
+
+- [Design Decisions](Design_Decisions) — deviations PA-3–PA-6, grasping, KIF.
+- [Planning System](Planning_System) — replanning, `_build_init`, streams.
+- [PDDL Domain Reference](PDDL_Domain_Reference) — predicates including **`boxel_fits`**.
+- [Scene Environment](Scene_Environment) — scene presets and CLI.
+- [Spatial Reasoning](Spatial_Reasoning) — shadows, merge, **#13**.
 
 ---
 

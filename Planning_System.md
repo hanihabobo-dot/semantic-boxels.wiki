@@ -76,7 +76,7 @@ For each boxel in the registry:
 |------------|-------------|
 | SHADOW | `(Boxel shadow_id)`, `(is_shadow shadow_id)` |
 | OBJECT | `(Boxel obj_id)`, `(is_object obj_id)`, `(Obj obj_id)` |
-| FREE_SPACE | `(Boxel free_id)`, `(is_free_space free_id)` -- **only if the boxel is in `los_safe_free_spaces`** (#100). Free-space boxels that would block the camera's LOS to any shadow are excluded to prevent the planner from placing occluders where they would re-block shadows. |
+| FREE_SPACE | `(Boxel free_id)`, `(is_free_space free_id)` |
 
 #### Know-If (KIF) Facts
 
@@ -120,15 +120,17 @@ The planner does not directly manipulate view facts. Instead, it relies on deriv
 
 - `(Obj target_name)` -- the target is declared as an object the planner can reason about picking.
 
-#### Init Fact Shuffling (#101)
+#### Placement fitness (`boxel_fits`)
 
-After all facts are assembled, the init list is shuffled via `random.shuffle()`. This ensures FastDownward's deterministic tie-breaking explores different shadows across replans, preventing the pipeline from always trying the same shadow first regardless of where the target actually is.
+- For each pair *(object boxel ID, free-space boxel ID)* where `BoxelStreams.test_boxel_fits()` is true (AABB extents), **`(boxel_fits ?o ?b)`** is added to init. This satisfies the **place** action precondition without a PDDLStream test stream (see [PDDL Domain Reference](PDDL_Domain_Reference)).
+
+**Registry snapshot:** Every **`plan()`** rebuilds the full init from the current **`BoxelRegistry`** and belief. If merge/split or re-boxelization ever changes boxel IDs or geometry between replans, the registry must be updated **before** the next `plan()` so static facts remain valid — see audit *STATIC GEOMETRY IN INIT* and [Known Issues and Roadmap](Known_Issues_and_Roadmap).
 
 ---
 
 ## Stream Map
 
-The `_get_stream_map()` method connects PDDL stream names to Python generator functions. Each stream is wrapped in PDDLStream's `from_gen()` or `from_fn()` adapters.
+The `_get_stream_map()` method connects PDDL stream names to Python callables. Generator streams use PDDLStream's **`from_gen_fn()`** adapter (see `pddlstream_planner.py`). **Only** `sample-grasp`, `plan-motion`, and `compute-kin` are registered — there is no stream for `boxel_fits`.
 
 | PDDL Stream | Python Generator | Explanation |
 |-------------|-----------------|-------------|

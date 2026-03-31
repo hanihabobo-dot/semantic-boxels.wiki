@@ -66,6 +66,7 @@ The domain is **untyped** -- object types are encoded as predicates (`(Boxel ?x)
 | `(handempty)` | 0 | The robot's gripper is empty. Modified by pick/place effects. |
 | `(holding ?o)` | 1 | The robot is holding object `?o`. Modified by pick/place effects. |
 | `(obj_pose_known ?o)` | 1 | The pose of object `?o` is known (sensing succeeded). This is the goal predicate. |
+| `(boxel_fits ?o ?b)` | 2 | **Static in init:** true iff free-space boxel `?b` has axis-aligned extents ≥ object boxel `?o` on all axes. Emitted only for valid `(object, free_space)` pairs in `PDDLStreamPlanner._build_init()` via `BoxelStreams.test_boxel_fits()`. **Not** stream-certified (avoids PDDLStream adaptive repeatedly re-testing pairs). |
 
 ### Stream-Certified Predicates
 
@@ -176,16 +177,18 @@ Place a held object in a free-space boxel.
 | Component | Value |
 |-----------|-------|
 | **Parameters** | `?o` (object), `?b` (destination boxel), `?g` (grasp), `?q` (config) |
-| **Preconditions** | `(Obj ?o)`, `(Boxel ?b)`, `(Grasp ?g)`, `(Config ?q)`, `(holding ?o)`, `(at_config ?q)`, `(is_free_space ?b)`, `(kin_solution ?o ?b ?g ?q)` |
+| **Preconditions** | `(Obj ?o)`, `(Boxel ?b)`, `(Grasp ?g)`, `(Config ?q)`, `(holding ?o)`, `(at_config ?q)`, `(is_free_space ?b)`, `(boxel_fits ?o ?b)`, `(kin_solution ?o ?b ?g ?q)` |
 | **Effects** | `(handempty)`, `(obj_at_boxel ?o ?b)`, `(obj_at_boxel_KIF ?o ?b)`, `(not (holding ?o))` |
 
-The `(is_free_space ?b)` precondition ensures objects are only placed in known empty regions. After placement, the object's position is updated, which causes the derived visibility predicates to re-evaluate.
+The `(is_free_space ?b)` and `(boxel_fits ?o ?b)` preconditions ensure placement only into empty regions large enough for the object (audit #102). After placement, the object's position is updated, which causes the derived visibility predicates to re-evaluate.
 
 ---
 
 ## Streams
 
 **File:** `pddl/stream.pddl`
+
+Only these three streams are declared. **`boxel_fits`** is **not** produced by a test stream: valid `(boxel_fits ?o ?b)` facts are added in **`_build_init()`** so adaptive search does not re-run a geometric test on every skeleton (see [Known Issues and Roadmap](Known_Issues_and_Roadmap) — recently addressed #102).
 
 ### sample-grasp
 
