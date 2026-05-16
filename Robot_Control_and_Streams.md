@@ -18,258 +18,190 @@ All Panda-specific values are defined once in `robot_utils.py` and imported by a
 |----------|-------|-------------|
 | `ARM_JOINT_INDICES` | `[0, 1, 2, 3, 4, 5, 6]` | The 7 revolute joints of the Panda arm. |
 | `FINGER_JOINTS` | `[9, 10]` | The two parallel-jaw gripper finger joints. |
-| `END_EFFECTOR_LINK` | `11` | PyBullet link index for the Panda's end-effector (flange). |
-| `JOINT_LIMITS_LOW` | `[-2.8973, -1.7628, -2.8973, -3.0718, -2.8973, -0.0175, -2.8973]` | Lower joint limits in radians (from Panda datasheet). |
-| `JOINT_LIMITS_HIGH` | `[2.8973, 1.7628, 2.8973, -0.0698, 2.8973, 3.7525, 2.8973]` | Upper joint limits in radians. |
-| `JOINT_RANGES` | Computed from limits | `HIGH - LOW` per joint. |
-| `REST_POSES` | `[0, -0.785, 0, -2.356, 0, 1.571, 0.785]` | Home configuration. The arm is folded above the base, clear of the workspace. |
+| `END_EFFECTOR_LINK` | `11` | PyBullet link index for the Panda's grasp target. |
+| `JOINT_LIMITS_LOW` | `[-2.8973, -1.7628, -2.8973, -3.0718, -2.8973, -0.0175, -2.8973]` | Lower joint limits (radians). |
+| `JOINT_LIMITS_HIGH` | `[2.8973, 1.7628, 2.8973, -0.0698, 2.8973, 3.7525, 2.8973]` | Upper joint limits (radians). |
+| `JOINT_RANGES` | `HIGH - LOW` | Per-joint range, for IK null-space parameters. |
+| `REST_POSES` | `[0, -0.785, 0, -2.356, 0, 1.571, 0.785]` | Home configuration: arm folded clear of the workspace. |
+
+`_PANDA_IGNORED_SELF_PAIRS` lists adjacent link pairs that always touch (excluded from self-collision detection), and `_PANDA_GRIPPER_LINKS` lists the gripper link indices.
 
 ---
 
 ## Inverse Kinematics
 
-### `solve_ik()` (robot_utils.py)
+### `solve_ik()` (`robot_utils.py`)
 
-The execution-side IK solver. Used for approach, contact, lift, and retreat waypoints during pick and place.
+The execution-side IK solver, used for approach, contact, lift, and retreat waypoints during pick, place, and stack.
 
 ```python
-solve_ik(robot_id, target_pos, target_orn, physics_client) -> Optional[list]
+solve_ik(robot_id, target_pos, target_orn=None, physics_client=0, seed=None) -> Optional[list]
 ```
 
 **Algorithm:**
 
-1. Save the robot's current joint state.
-2. Reset all arm joints to `REST_POSES` (provides a consistent seed).
-3. Call `p.calculateInverseKinematics()` with:
-   - Null-space parameters: `lowerLimits`, `upperLimits`, `jointRanges`, `restPoses`.
-   - 100 max iterations, 1e-4 residual threshold.
-4. Clip the result to joint limits with 0.1 rad tolerance margin.
-5. Validate: reject if any joint exceeds limits.
-6. Restore the original joint state.
-7. Return the 7-element joint angle list, or `None` on failure.
+1. Save the robot's current arm joint state.
+2. Reset arm joints to `seed` (or `REST_POSES` if `seed is None`) for a consistent IK seed.
+3. Call `p.calculateInverseKinematics()` with null-space parameters (`lowerLimits`, `upperLimits`, `jointRanges`, `restPoses`), `maxNumIterations=100`, `residualThreshold=1e-4`.
+4. Validate the result against joint limits with a 0.1 rad tolerance margin; clip and return the 7-element joint list, or `None` on failure.
+5. Restore the original joint state.
 
-The null-space parameters bias the solution toward the rest pose, improving convergence and producing arm-folded configurations that are less likely to collide with the environment.
+The default orientation is gripper-straight-down (`p.getQuaternionFromEuler([0, π, 0])`). The call is wrapped in a `RenderingLock`.
 
-### `_pybullet_ik()` (streams.py)
+### Multi-Seed IK in Streams
 
-The planning-side IK solver. Identical algorithm to `solve_ik()` but used inside stream generators during PDDLStream planning.
-
-**Multi-seed strategy:**
-
-`compute_kin_solution()` calls `_pybullet_ik()` with 8 different seeds to explore multiple IK local minima:
-
-| Seed | Description |
-|------|-------------|
-| 0 | `REST_POSES` (default) |
-| 1-7 | `REST_POSES + _IK_SEED_OFFSETS[i]` |
-
-`_IK_SEED_OFFSETS` are 7 hand-tuned perturbation vectors that steer the IK solver into different arm configurations. Each seed produces a different joint solution for the same end-effector target, giving the planner more options to find collision-free configurations.
+`compute_kin_solution()` calls IK with **8 seeds** (`IK_NUM_SEEDS = 8`) to explore different IK local minima. Seed 0 is `REST_POSES`; seeds 1-7 are `REST_POSES` plus the hand-tuned perturbation vectors in `_IK_SEED_OFFSETS` (clipped to joint limits). Each seed can produce a different joint solution for the same end-effector target, giving the planner more options to find a collision-free configuration. Duplicate solutions (rounded to 3 decimal places) are discarded.
 
 ---
 
 ## Collision Checking
 
-### `is_config_collision_free()` (robot_utils.py)
+### `is_config_collision_free()` (`robot_utils.py`)
 
 Checks whether a given arm configuration collides with the environment.
 
 ```python
 is_config_collision_free(
-    robot_id, config, physics_client,
-    ignored_body_ids=frozenset(),
-    allow_gripper_collisions=False
+    robot_id, joint_positions, physics_client=0,
+    ignored_bodies=None, allow_gripper_collisions=False,
+    log_collisions=True, held_body_ids=None, held_body_ee_offset=None,
 ) -> bool
 ```
 
 **Algorithm:**
 
-1. Save the robot's current joint state.
-2. Set arm joints to the query configuration.
-3. Call `p.performCollisionDetection()`.
-4. Call `p.getContactPoints(robot_id)`.
-5. Filter out:
-   - Known self-contact pairs (`_PANDA_IGNORED_SELF_PAIRS`): adjacent links that always touch.
-   - Base link (link -1) contacts with the ground.
-   - Contacts with bodies in `ignored_body_ids` (e.g., the grasped object).
-   - If `allow_gripper_collisions=True`: contacts between gripper links (6-11) and any environment body.
-6. Restore original joint state.
-7. Return `True` if no remaining contacts.
+1. Save the robot's joint state; set arm joints to the query configuration.
+2. Optionally reposition held bodies to the end-effector pose (using `held_body_ee_offset`).
+3. Call `p.performCollisionDetection()` and `p.getContactPoints(bodyA=robot_id)`.
+4. Filter out: known self-contact pairs (`_PANDA_IGNORED_SELF_PAIRS`), base-link/ground contacts, contacts with `ignored_bodies`, and -- if `allow_gripper_collisions=True` -- gripper-link contacts.
+5. Also check held bodies against the environment.
+6. Restore the joint state; return `True` if no disallowed contacts remain.
 
-### `is_path_collision_free()` (robot_utils.py)
+### `is_path_collision_free()` (`robot_utils.py`)
 
-Checks whether a straight-line joint-space path between two configurations is collision-free.
-
-```python
-is_path_collision_free(
-    robot_id, config_a, config_b, physics_client,
-    n_checks=8, ignored_body_ids=frozenset(),
-    allow_gripper_collisions=False
-) -> bool
-```
-
-Samples `n_checks` configurations along the linear interpolation from `config_a` to `config_b` and calls `is_config_collision_free()` on each. Returns `True` only if all samples pass.
+Samples `n_checks=8` configurations along the linear interpolation between two configs and runs `is_config_collision_free()` on each. Returns `True` only if every sample passes.
 
 ---
 
 ## Motion Planning
 
-### `plan_motion()` (streams.py)
+### `plan_motion()` (`streams.py`)
 
-The PDDLStream stream generator for collision-free trajectories.
-
-```python
-BoxelStreams.plan_motion(q1: RobotConfig, q2: RobotConfig) -> Generator[Trajectory]
-```
-
-**Three-tier strategy:**
+The PDDLStream stream generator for collision-free trajectories. It uses a three-tier strategy:
 
 ```mermaid
 flowchart TD
-    A["Receive q1, q2"] --> B{"Direct path collision-free?"}
-    B -->|Yes| C["Return linear trajectory"]
-    B -->|No| D["Run RRT-Connect"]
-    D --> E{"Path found?"}
-    E -->|Yes| F["Smooth path"]
-    F --> G["Return smoothed trajectory"]
-    E -->|No| H["Yield nothing (stream failure)"]
+    A["Receive q1, q2"] --> B{"Robot present?"}
+    B -->|No| C["Yield linear trajectory (no checks)"]
+    B -->|Yes| D{"Direct path collision-free?"}
+    D -->|Yes| E["Yield linear trajectory"]
+    D -->|No| F["Run RRT-Connect"]
+    F --> G{"Path found?"}
+    G -->|Yes| H["Smooth path; yield trajectory"]
+    G -->|No| I["Yield nothing (stream failure)"]
 ```
 
-**Tier 1 -- Direct path:**
-Check the straight line from `q1` to `q2` using `is_path_collision_free()` with 8 samples. If clear, return a two-waypoint trajectory (fast path for unobstructed motions).
+**Tier 1 -- No-robot fallback:** if there is no robot, yield a linear trajectory directly.
 
-**Tier 2 -- RRT-Connect:**
-Bidirectional rapidly-exploring random tree (Kuffner & LaValle, 2000):
+**Tier 2 -- Direct path:** check the straight line `q1 -> q2` with `is_path_collision_free()` (8 samples). If clear, yield a linear trajectory.
+
+**Tier 3 -- RRT-Connect** (Kuffner & LaValle, 2000), followed by shortcut smoothing:
 
 | Parameter | Value | Explanation |
 |-----------|-------|-------------|
-| `RRT_MAX_ITERATIONS` | 2000 | Maximum tree expansion iterations. |
+| `RRT_MAX_ITERATIONS` | 2000 | Maximum tree-expansion iterations. |
 | `RRT_STEP_SIZE` | 0.2 rad | Maximum joint-space step per extension. |
-| `RRT_GOAL_BIAS` | 0.05 (5%) | Probability of sampling the goal instead of a random config. |
-| `RRT_EDGE_CHECKS` | 8 | Collision samples per edge during tree extension. |
-| `RRT_CONNECT_ATTEMPTS` | 50 | Maximum connect-phase extensions toward the other tree. |
+| `RRT_GOAL_BIAS` | 0.05 | Probability of biasing toward the other tree. |
+| `RRT_EDGE_CHECKS` | 8 | Collision samples per edge. |
+| `RRT_CONNECT_ATTEMPTS` | 50 | Maximum connect-phase extensions. |
+| `SMOOTH_ATTEMPTS` | 75 | Random shortcut-smoothing attempts. |
 
-The algorithm maintains two trees (one from start, one from goal). Each iteration:
-1. Sample a random configuration (or the goal with 5% probability).
-2. Extend the nearest node in the active tree toward the sample.
-3. Attempt to connect the other tree to the new node.
-4. If trees connect, extract and return the path.
-5. Swap active/passive trees.
-
-**Tier 3 -- Shortcut smoothing:**
-
-| Parameter | Value | Explanation |
-|-----------|-------|-------------|
-| `SMOOTH_ATTEMPTS` | 75 | Number of random shortcut attempts. |
-
-For each attempt: pick two non-adjacent waypoints, check if the direct edge between them is collision-free. If so, remove all intermediate waypoints.
-
-**Collision exclusions:**
-`plan_motion()` unions both endpoints' `ignored_body_ids` and includes `support_body_ids` in the ignore set. This ensures the grasped object and the table surface do not cause false collisions. `allow_gripper_collisions=True` is set for all pick/place motions.
+**Collision exclusions:** `plan_motion()` unions both endpoints' `ignored_body_ids` and adds `support_body_ids`. When either endpoint carries explicit `held_body_ids` (set for stacking), those identify the truly-held object; otherwise the intersection of the endpoints' ignored sets is used as a fallback (audit #58).
 
 ---
 
 ## Grasp Sampling
 
-### `sample_grasp()` (streams.py)
+### `sample_grasp()` (`streams.py`)
 
 The PDDLStream stream generator for grasp poses.
 
 ```python
-BoxelStreams.sample_grasp(obj_id: str) -> Generator[Grasp]
+BoxelStreams.sample_grasp(obj_id) -> Generator[Grasp]
 ```
 
-Yields 3 top-down grasps per object:
+Currently yields a **single** top-down grasp per object. The Z offset is `0.10` m above the boxel center (`_GRASP_Z_OFFSETS = [0.10]`); the orientation points the gripper straight down (`euler_to_quat(0, π, 0)`). The grasp position is `[0, 0, z_offset]` relative to the boxel center.
 
-| Grasp | Z Offset | Explanation |
-|-------|----------|-------------|
-| 0 | 0.05 m | Close to object center. Tight grasp, less arm clearance. |
-| 1 | 0.10 m | Medium offset. Balanced clearance and stability. |
-| 2 | 0.15 m | High offset. Maximum arm clearance, looser grasp. |
-
-All grasps share the same orientation: gripper pointing straight down (`euler_to_quat(0, pi, 0)`). The grasp position is relative to the object center: `(0, 0, z_offset)`.
-
-**Limitation:** Only top-down grasps are generated. No lateral or angled grasps. This restricts the system to tabletop scenarios where objects are accessible from above. See [Known Issues and Roadmap](Known_Issues_and_Roadmap), PA-6.
+**Limitation:** only top-down grasps are generated -- no lateral or angled grasps. This restricts the system to tabletop scenarios where objects are accessible from above. See [Known Issues and Roadmap](Known_Issues_and_Roadmap), PA-6.
 
 ---
 
 ## Kinematic Solutions
 
-### `compute_kin_solution()` (streams.py)
+### `compute_kin_solution()` (`streams.py`)
 
-The PDDLStream stream generator for IK solutions at a specific boxel.
+The PDDLStream stream generator for IK solutions to grasp an object **at a boxel** (used by `pick` and `place`).
 
 ```python
-BoxelStreams.compute_kin_solution(
-    obj_id: str, boxel_id: str, grasp: Grasp
-) -> Generator[RobotConfig]
+BoxelStreams.compute_kin_solution(obj_id, boxel_id, grasp) -> Generator[RobotConfig]
 ```
 
-**Algorithm:**
+It looks up the boxel center, computes the end-effector target `boxel.center + grasp.position`, and runs the 8-seed IK loop. Each successful solution becomes a `RobotConfig` carrying `ignored_body_ids = {grasped object's body ID}` and `grasp_ee_offset = grasp.position`. No collision checking happens here -- `plan_motion()` does it lazily, reading `ignored_body_ids` to exclude the grasped object.
 
-1. Look up the boxel's center from the registry.
-2. Compute the target end-effector position: `boxel.center + grasp.position`.
-3. For each of 8 IK seeds:
-   a. Call `_pybullet_ik()` with the seed, target position, and grasp orientation.
-   b. If IK succeeds, create a `RobotConfig` with:
-      - `joint_positions`: the IK solution.
-      - `ignored_body_ids`: `{body_id}` of the grasped object (resolved via `object_body_ids`).
-   c. Yield the config.
+### `compute_stack_kin_solution()` (`streams.py`)
 
-The `ignored_body_ids` field is a hidden side-channel: the PDDL planner sees only the symbolic `(kin_solution ?o ?b ?g ?q)` fact, but the Python `RobotConfig` object carries the collision exclusion set. When `plan_motion()` later plans a path to this config, it reads `ignored_body_ids` and excludes the grasped object from collision checks.
+The PDDLStream stream generator for IK solutions to **stack one object on another** (used by `stack`).
+
+```python
+BoxelStreams.compute_stack_kin_solution(obj_id, on_obj_id, grasp) -> Generator[RobotConfig]
+```
+
+It derives the end-effector target from the support object's live AABB top plus the held object's half-height. The held half-height is read from the held object's registry boxel, or -- for hidden pre-sense targets that lack a boxel -- from a PyBullet `getAABB()` fallback (audit #55). The resulting `RobotConfig` carries `ignored_body_ids = {held, support}` (lazy-collision pattern) and `held_body_ids = {held}` separately, so `plan_motion()` does not misclassify the support cube as attached to the end-effector (audit #58).
+
+### `test_boxel_fits()` and `test_target_can_hide_in_shadow()`
+
+`test_boxel_fits()` returns `True` when a destination boxel's AABB half-extents are at least as large as the object's on all three axes. `test_target_can_hide_in_shadow()` adds a stability check and a raycast test that a candidate placement inside a shadow is actually occluded from the camera. Both are called by `_build_init()` to precompute `(boxel_fits ?o ?b)` facts -- they are **not** wired as PDDLStream streams. See [Planning System](Planning_System).
 
 ---
 
 ## RenderingLock
 
-**Module:** `robot_utils.py`  
-**Class:** `RenderingLock`
+**Module:** `robot_utils.py` -- **Class:** `RenderingLock`
 
-A context manager that disables PyBullet rendering during planning to prevent visual flicker.
-
-**Mechanism:** Reference-counted. The first `acquire()` (count 0 -> 1) calls `configureDebugVisualizer(COV_ENABLE_RENDERING, 0)`. The last `release()` (count 1 -> 0) re-enables rendering. Nested locks increment/decrement the counter without toggling.
-
-**Usage:**
-- The outer planning call in `test_full_pipeline.py` wraps `planner.plan()` with a `RenderingLock`.
-- Inner calls in `is_config_collision_free()`, `is_path_collision_free()`, `solve_ik()`, and `_pybullet_ik()` also use `RenderingLock`.
-- Thanks to reference counting, rendering is toggled exactly twice per planning phase (once off, once on), regardless of how many inner locks nest.
+A reference-counted context manager that disables PyBullet rendering during planning to prevent visual flicker. The first `acquire` (count 0 -> 1) calls `configureDebugVisualizer(COV_ENABLE_RENDERING, 0)`; the last `release` (count 1 -> 0) re-enables it. Nested locks just adjust the counter. It wraps `solve_ik()`, the collision checkers, and IK inside the streams, so rendering toggles exactly once per planning phase regardless of nesting.
 
 ---
 
 ## Actuation
 
-### `move_robot_smooth()` (robot_utils.py)
+### `move_robot_smooth()` (`robot_utils.py`)
 
 Moves the robot arm to a target configuration using position control with physics simulation.
 
 ```python
-move_robot_smooth(robot_id, target_config, gui=False, n_steps=60)
+move_robot_smooth(robot_id, target_joints, gui=False, steps=60)
 ```
 
-| Parameter | Value | Explanation |
-|-----------|-------|-------------|
-| `n_steps` | 60 | Number of simulation steps for the motion. |
-| `force` | 240 N*m | Motor force per joint. |
+It linearly interpolates from the current joint state to `target_joints` over `steps` steps (default `60`; the execution dispatcher calls it with `steps=30` for trajectory waypoints), driving all 7 arm joints with `p.setJointMotorControl2(POSITION_CONTROL, force=240)` and stepping the simulation. If `gui=True`, a short sleep is added for visual smoothness.
 
-For each step, `p.setJointMotorControl2(POSITION_CONTROL)` is called for all 7 arm joints, then `p.stepSimulation()`. If `gui=True`, a short sleep is added for visual smoothness.
-
-### `open_gripper()` / `close_gripper()` (robot_utils.py)
+### `open_gripper()` / `close_gripper()` (`robot_utils.py`)
 
 Control the parallel-jaw gripper.
 
-| Function | Finger Target | Force | Steps |
-|----------|---------------|-------|-------|
-| `open_gripper()` | 0.04 m per finger | 50 N | 60 |
-| `close_gripper()` | 0.01 m per finger | 50 N | 60 |
+| Function | Mechanism | Notes |
+|----------|-----------|-------|
+| `open_gripper()` | `p.resetJointState()` teleports both fingers to 0.04 m, then holds with `POSITION_CONTROL` (force 200) for 80 steps | Teleport guarantees the URDF max opening, bypassing the motor friction ceiling (audit #81). |
+| `close_gripper(robot_id, gui=False, target_finger_pos=0.01, force=10)` | 30 steps of `POSITION_CONTROL` toward `target_finger_pos` per finger | Force reduced to 10 N (audit #81); the caller passes a cube-aware target. |
 
-The Panda's max finger opening is 0.08 m (0.04 m per finger). `close_gripper()` drives fingers to near-closed position. Combined with `p.createConstraint()` for the grasp attachment, this provides visually correct gripper motion while the constraint holds the object.
+The Panda's maximum finger opening is 0.08 m (0.04 m per finger). Combined with `p.createConstraint()` for the grasp attachment, the gripper motion is visually correct while the constraint holds the object -- see [Design Decisions](Design_Decisions).
 
 ---
 
 **See Also:**
 - [Planning System](Planning_System) -- How streams are connected to the PDDLStream planner.
-- [Execution Pipeline](Execution_Pipeline) -- How `solve_ik()`, `move_robot_smooth()`, and gripper functions are used during action execution.
+- [Execution Pipeline](Execution_Pipeline) -- How `solve_ik()`, `move_robot_smooth()`, and the gripper functions are used during action execution.
 - [Core Data Structures](Core_Data_Structures) -- `RobotConfig`, `Trajectory`, `Grasp`.
-- [PDDL Domain Reference](PDDL_Domain_Reference) -- The PDDL stream declarations that these generators implement.
+- [PDDL Domain Reference](PDDL_Domain_Reference) -- The PDDL stream declarations these generators implement.
 - [Design Decisions](Design_Decisions) -- Why constraint-based grasping is used instead of friction-based.
 
 ---

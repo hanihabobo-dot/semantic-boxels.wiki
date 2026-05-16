@@ -4,45 +4,41 @@
 
 ## Overview
 
-The planning system bridges the gap between the spatial representation (boxels) and the robot's physical actions. It uses PDDLStream -- a framework that integrates classical PDDL planning with lazy geometric stream evaluation -- to produce plans that combine symbolic reasoning (which shadow to sense, which occluder to move) with geometric reasoning (where to grasp, how to move the arm). The system is implemented in `pddlstream_planner.py` and relies on `streams.py` for the geometric stream generators documented in [Robot Control and Streams](Robot_Control_and_Streams).
+The planning system bridges the spatial representation (boxels) and the robot's physical actions. It uses PDDLStream -- a framework that integrates classical PDDL planning with lazy geometric stream evaluation -- to produce plans that combine symbolic reasoning (which shadow to sense, which occluder to move, what to stack) with geometric reasoning (where to grasp, how to move the arm). The system is implemented in `pddlstream_planner.py` and relies on `streams.py` for the geometric stream generators documented in [Robot Control and Streams](Robot_Control_and_Streams).
 
 ---
 
 ## PDDLStreamPlanner
 
-**Module:** `pddlstream_planner.py`  
-**Class:** `PDDLStreamPlanner`
+**Module:** `pddlstream_planner.py` -- **Class:** `PDDLStreamPlanner`
 
 ### Constructor
 
 ```python
 PDDLStreamPlanner(
     registry,
-    target_object,
-    shadow_occluder_map,
-    robot_id,
-    physics_client,
-    object_body_ids,
-    support_body_ids
+    robot_id=None,
+    shadow_occluder_map=None,
+    physics_client=None,
+    object_body_ids=None,
+    support_body_ids=None,
+    camera_pos=None,
+    tray_name=None,
 )
 ```
 
-| Parameter | Type | Explanation |
-|-----------|------|-------------|
-| `registry` | `BoxelRegistry` | The spatial world model from [Spatial Reasoning](Spatial_Reasoning). |
-| `target_object` | `str` | Name of the target to find (e.g., `"target_2"`). |
-| `shadow_occluder_map` | `Dict[str, List[str]]` | Maps each shadow ID to the list of object IDs that block the camera's view to that shadow. |
-| `robot_id` | `int` | PyBullet body ID of the Franka Panda. |
-| `physics_client` | `int` | PyBullet client ID for the simulation. |
-| `object_body_ids` | `Dict[str, int]` | Maps object names to PyBullet body IDs. Threaded to streams for collision exclusion. |
-| `support_body_ids` | `List[int]` | Body IDs of support surfaces (table, plane). Excluded from collision checks during motion planning. |
+| Parameter | Explanation |
+|-----------|-------------|
+| `registry` | The `BoxelRegistry` world model from [Spatial Reasoning](Spatial_Reasoning). |
+| `robot_id` | PyBullet body ID of the Franka Panda. |
+| `shadow_occluder_map` | `Dict[shadow_id, List[blocker_id]]` -- every object blocking the camera's line of sight to each shadow (audit #78). |
+| `physics_client` | PyBullet client ID used by the streams. |
+| `object_body_ids` | Maps object names / boxel IDs to PyBullet body IDs. Threaded to streams for collision exclusion. |
+| `support_body_ids` | `frozenset` of support-surface body IDs (table, ground) excluded from motion-plan collision checks. |
+| `camera_pos` | Camera position, used to compute placement-blocking `blocks_view_at` facts (audit #5). |
+| `tray_name` | If set, the tray entity is emitted into the init state as an `Obj` / `Boxel` / `is_tray` (audit #49). |
 
-The constructor:
-
-1. Loads the PDDL domain from `pddl/domain_pddlstream.pddl`.
-2. Loads the stream definitions from `pddl/stream.pddl`.
-3. Creates a `BoxelStreams` instance (see [Robot Control and Streams](Robot_Control_and_Streams)) with the robot and physics parameters.
-4. Exposes `home_config` -- a `RobotConfig` at the Panda's rest pose, used as the initial robot configuration.
+The constructor reads `pddl/domain_pddlstream.pddl` and `pddl/stream.pddl`, builds a `BoxelStreams` instance, and exposes `home_config` -- a `RobotConfig` at the Panda's rest pose, used as the initial robot configuration.
 
 ---
 
@@ -52,93 +48,58 @@ The `create_problem()` method builds a PDDLStream problem tuple `(domain, consta
 
 ### `_build_init()` -- Building the Init State
 
-The init state is the most complex part of the problem. It encodes everything the planner needs to know about the world as a set of ground atoms.
+The init state encodes everything the planner needs as ground atoms. `_build_init()` is rebuilt from scratch on every `plan()` call, so it always reflects the current registry and belief.
 
 ```mermaid
 flowchart TD
     A["BoxelRegistry"] --> B["Type facts per boxel"]
-    A --> C["Shadow KIF facts"]
+    A --> C["KIF facts"]
     A --> D["Object position facts"]
-    E["shadow_occluder_map"] --> F["Visibility facts"]
-    G["Robot state"] --> H["Config and gripper facts"]
-    B --> I["PDDL Init"]
-    C --> I
-    D --> I
-    F --> I
-    H --> I
+    E["shadow_occluder_map + camera"] --> F["blocks_view_at facts"]
+    G["Robot / hand state"] --> H["Config, handempty/holding"]
+    I["Stacking state"] --> J["clear, on_table, on facts"]
+    K["test_boxel_fits / can_hide"] --> L["boxel_fits facts"]
+    B --> M["PDDL Init"]
+    C --> M
+    D --> M
+    F --> M
+    H --> M
+    J --> M
+    L --> M
 ```
 
-#### Type Predicates
+The facts emitted, by category:
 
-For each boxel in the registry:
+| Category | Facts |
+|----------|-------|
+| **Type predicates** | `(Boxel b)` for every boxel; `(is_shadow b)`, `(is_object b)` + `(Obj b)`, or `(is_free_space b)` by type. |
+| **Know-If (KIF)** | `(obj_at_boxel_KIF target shadow)` for every shadow in `known_empty_shadows` ("known not here"); `(obj_at_boxel_KIF target b)` for object/free-space boxels; **no** KIF fact for unsensed shadows ("unknown"). |
+| **Object positions** | `(obj_at_boxel o o)` and `(obj_at_boxel_KIF o o)` for static objects; moved occluders use their destination boxel instead. |
+| **Visibility geometry** | `(blocks_view_at occluder occluder shadow)` from `shadow_occluder_map`; plus placement-blocking `(blocks_view_at obj free_boxel shadow)` facts found by a 5x5 ray grid through each shadow (audit #5). |
+| **Tray** | `(Obj tray)`, `(Boxel tray)`, `(is_tray tray)` when `tray_name` is set. |
+| **Visible targets** | `(obj_at_boxel t b)`, `(obj_at_boxel_KIF t b)`, `(obj_pose_known t)` for already-visible targets. |
+| **Placement fitness** | `(boxel_fits o b)` for each `(object, free-space)` pair satisfying `test_boxel_fits()`, and each `(object, shadow)` pair satisfying `test_target_can_hide_in_shadow()`. |
+| **Robot / hand** | `(Config q)`, `(at_config q)`; `(handempty)` or `(holding o)` when an object is carried across replans (audit #58). |
+| **Stacking** | `(clear o)` for objects with nothing on top, `(on_table o)` for non-stacked objects, `(on a b)` for known stack relations. |
 
-| Boxel Type | Facts Added |
-|------------|-------------|
-| SHADOW | `(Boxel shadow_id)`, `(is_shadow shadow_id)` |
-| OBJECT | `(Boxel obj_id)`, `(is_object obj_id)`, `(Obj obj_id)` |
-| FREE_SPACE | `(Boxel free_id)`, `(is_free_space free_id)` |
+The init list is shuffled before returning to avoid ordering bias in the search.
 
-#### Know-If (KIF) Facts
-
-KIF facts encode the robot's knowledge about which boxels contain the target:
-
-- **Known-empty shadows**: For shadows in `known_empty_shadows`, add `(obj_at_boxel_KIF target shadow_id)`. This tells the planner "we know the target is NOT here" (because KIF is true but `obj_at_boxel` is absent).
-- **Object and free-space boxels**: All get `(obj_at_boxel_KIF target boxel_id)`. The robot assumes the target can only be in shadow regions (not on the open table). See [Design Decisions](Design_Decisions) for why this assumption is appropriate for the overhead camera scenario.
-- **Unsensed shadows**: No KIF fact is emitted. The absence means "we don't know" -- the planner may need to sense this shadow.
-
-#### Object Position Facts
-
-For each OBJECT boxel:
-
-- `(obj_at_boxel obj_id obj_id)` -- the object is at its own boxel (self-location).
-- `(obj_at_boxel_KIF obj_id obj_id)` -- we know this.
-
-For **moved occluders** (from `occluders_moved` dict):
-
-- The occluder's `obj_at_boxel` uses the destination boxel instead of the original.
-- A synthetic `(Boxel dest_id)` is added for the destination.
-
-#### Visibility Facts
-
-From `shadow_occluder_map`:
-
-- For each `(shadow_id, blocker_ids)` pair, and for each blocker:
-  - `(blocks_view_at blocker_id blocker_boxel shadow_id)` -- static geometric fact meaning "when this object is at this position, it blocks the camera's view to this shadow."
-
-The planner does not directly manipulate view facts. Instead, it relies on derived predicates (see [PDDL Domain Reference](PDDL_Domain_Reference)):
-- Moving an occluder via pick-and-place removes its `obj_at_boxel` from the original position.
-- The derived predicate `blocks_view` re-evaluates to `False`.
-- `view_clear` becomes `True` for the shadow.
-- The `sense` action's precondition `(view_clear ?region)` is satisfied.
-
-#### Robot State
-
-- `(Config home_config)`, `(at_config home_config)` -- or the current config if replanning.
-- `(handempty)` -- the robot starts with an empty gripper.
-
-#### Target Declaration
-
-- `(Obj target_name)` -- the target is declared as an object the planner can reason about picking.
-
-#### Placement fitness (`boxel_fits`)
-
-- For each pair *(object boxel ID, free-space boxel ID)* where `BoxelStreams.test_boxel_fits()` is true (AABB extents), **`(boxel_fits ?o ?b)`** is added to init. This satisfies the **place** action precondition without a PDDLStream test stream (see [PDDL Domain Reference](PDDL_Domain_Reference)).
-
-**Registry snapshot:** Every **`plan()`** rebuilds the full init from the current **`BoxelRegistry`** and belief. If merge/split or re-boxelization ever changes boxel IDs or geometry between replans, the registry must be updated **before** the next `plan()` so static facts remain valid — see audit *STATIC GEOMETRY IN INIT* and [Known Issues and Roadmap](Known_Issues_and_Roadmap).
+> **Placement fitness is static.** `(boxel_fits ?o ?b)` is **not** a PDDLStream test stream. An earlier test-stream version was abandoned because adaptive search re-evaluated it combinatorially. Facts are precomputed in `_build_init()` from the current registry snapshot -- valid only for one `plan()` call, which is why `_build_init()` is fully rebuilt every replan. See the *BOXEL_FITS / STATIC INIT FACTS* policy in `CODEBASE_AUDIT.txt`.
 
 ---
 
 ## Stream Map
 
-The `_get_stream_map()` method connects PDDL stream names to Python callables. Generator streams use PDDLStream's **`from_gen_fn()`** adapter (see `pddlstream_planner.py`). **Only** `sample-grasp`, `plan-motion`, and `compute-kin` are registered — there is no stream for `boxel_fits`.
+`_get_stream_map()` connects PDDL stream names to Python generator callables, each wrapped with PDDLStream's `from_gen_fn()` adapter. **Four** streams are registered:
 
 | PDDL Stream | Python Generator | Explanation |
 |-------------|-----------------|-------------|
-| `sample-grasp` | `BoxelStreams.sample_grasp(obj_id)` | Yields `Grasp` objects for an object. See [Robot Control and Streams](Robot_Control_and_Streams). |
-| `plan-motion` | `BoxelStreams.plan_motion(q1, q2)` | Yields `Trajectory` objects (collision-free paths). |
-| `compute-kin` | `BoxelStreams.compute_kin_solution(obj_id, boxel_id, grasp)` | Yields `RobotConfig` solutions (IK for pick/place). |
+| `sample-grasp` | `BoxelStreams.sample_grasp` | Yields `Grasp` objects for an object. |
+| `plan-motion` | `BoxelStreams.plan_motion` | Yields `Trajectory` objects (collision-free paths). |
+| `compute-kin` | `BoxelStreams.compute_kin_solution` | Yields `RobotConfig` IK solutions for pick/place at a boxel. |
+| `compute-stack-kin` | `BoxelStreams.compute_stack_kin_solution` | Yields `RobotConfig` IK solutions for stacking one object on another. |
 
-PDDLStream calls these generators lazily during search. When the symbolic planner (FastDownward) needs a concrete grasp, IK solution, or trajectory, it triggers the corresponding stream. If the stream produces no valid result (e.g., IK failure, no collision-free path), PDDLStream retries with alternative bindings or reports failure.
+There is no stream for `boxel_fits`. PDDLStream calls these generators lazily during search; if a stream yields nothing (IK failure, no collision-free path), the search retries with alternative bindings or reports failure. See [Robot Control and Streams](Robot_Control_and_Streams) for the generator implementations.
 
 ---
 
@@ -146,80 +107,88 @@ PDDLStream calls these generators lazily during search. When the symbolic planne
 
 ```python
 planner.plan(
-    current_config=current_config,
-    known_empty_shadows=belief.known_empty_shadows,
-    moved_occluders=belief.occluders_moved,
-    goal=('obj_pose_known', target_name)
+    target_objects,
+    goal,
+    current_config=None,
+    known_empty_shadows=None,
+    moved_occluders=None,
+    max_time=30.0,
+    verbose=True,
+    observed_clear_regions=None,
+    visible_target_locations=None,
+    on_relations=None,
+    stackable_objects=None,
+    unit_costs=False,
+    held_obj=None,
 )
 ```
 
-| Parameter | Type | Explanation |
-|-----------|------|-------------|
-| `current_config` | `RobotConfig` | The robot's actual joint configuration at plan time. |
-| `known_empty_shadows` | `set` | Shadow IDs confirmed empty by previous sensing. |
-| `moved_occluders` | `Dict[str, str]` | Maps relocated occluder IDs to destination boxel IDs. |
-| `goal` | `tuple` | The planning goal. Default: `('obj_pose_known', target_name)`. |
+| Parameter | Explanation |
+|-----------|-------------|
+| `target_objects` | Objects the planner may reason about (targets, occluders, tray). |
+| `goal` | The goal AST -- e.g. `('holding', t)`, or an `('and', ...)` of `('on', a, b)` clauses for stacking. |
+| `current_config` | The robot's actual joint configuration at plan time. |
+| `known_empty_shadows` | Shadow IDs confirmed empty by previous sensing. |
+| `moved_occluders` | Maps relocated occluder IDs to destination boxel IDs. |
+| `max_time` | Per-call PDDLStream time budget. The pipeline passes the `--max-plan-time` value (default `1800` s); the method's own default is `30.0` s. |
+| `unit_costs` | When `True`, overrides domain action costs (`stack=2`, others `1`) with uniform cost `1`. |
+| `held_obj` | If set, the planner starts from `(holding held_obj)` instead of `(handempty)` (audit #58). |
+| `on_relations`, `stackable_objects`, `visible_target_locations`, `observed_clear_regions` | Stacking and observation state threaded into `_build_init()`. |
 
-The method:
-
-1. Calls `create_problem()` with the given parameters to build the PDDL problem.
-2. Optionally exports a debug PDDL file via `export_problem_pddl()`.
-3. Calls PDDLStream's `solve()` with:
-   - `algorithm='adaptive'` -- iteratively increases the stream evaluation budget.
-   - `max_time=120` seconds.
-4. Converts the solution into a list of action tuples `(action_name, (param1, param2, ...))`.
+The method calls `create_problem()`, optionally exports a debug PDDL file, then invokes PDDLStream's `solve()` with `algorithm='adaptive'` (which iteratively raises the stream-evaluation budget). The solution is converted into a list of action tuples `(action_name, (arg1, arg2, ...))`, or `None` on failure.
 
 ### Planning Output
 
-A successful plan is a sequence of actions such as:
+A successful plan is a sequence of actions, for example:
 
 ```
-1. move(q_home, q_kin_obj_004_1, obj_004, traj_1)
-2. pick(obj_004, obj_004, grasp_obj_004_0, q_kin_obj_004_1)
-3. move(q_kin_obj_004_1, q_kin_obj_004_3, free_023, traj_2)
-4. place(obj_004, free_023, grasp_obj_004_0, q_kin_obj_004_3)
-5. sense(target_2, shadow_001)
-6. move(q_kin_obj_004_3, q_kin_target_2_0, shadow_001, traj_3)
-7. pick(target_2, shadow_001, grasp_target_2_0, q_kin_target_2_0)
+1. move(q_home, q_kin_red_object_1, obj_000, traj_1)
+2. pick(obj_000, obj_000, grasp_red_object_0, q_kin_red_object_1)
+3. move(q_kin_red_object_1, q_kin_free_023_3, free_023, traj_2)
+4. place(obj_000, free_023, grasp_red_object_0, q_kin_free_023_3)
+5. sense(blue_target, shadow_001)
+6. move(q_kin_free_023_3, q_kin_blue_target_0, shadow_001, traj_3)
+7. pick(blue_target, shadow_001, grasp_blue_target_0, q_kin_blue_target_0)
 ```
 
-This plan says: move to the occluder, pick it up, move to free space, place it there, sense the now-visible shadow, move to the target, pick it up.
+This says: move to the occluder, pick it up, move to free space, place it, sense the now-visible shadow, move to the target, pick it up.
 
 ---
 
 ## Replanning Architecture
 
-The planning system supports reactive replanning: when a plan fails during execution (typically because sensing reveals the target is not in the expected shadow), the execution loop updates the belief state and requests a new plan.
+When a plan fails during execution -- typically because sensing reveals the target is not in the expected shadow -- the execution loop updates belief state and requests a new plan.
 
 ```mermaid
 flowchart TD
     A["Initial Plan"] --> B["Execute Actions"]
     B --> C{"Sense outcome?"}
-    C -->|"found_target"| D["Pick target -- Success"]
-    C -->|"clear_but_empty"| E["Mark shadow as known_empty"]
+    C -->|"found_target"| D["Pick / stack target -- Success"]
+    C -->|"clear_but_empty"| E["Mark shadow known-empty"]
     C -->|"still_blocked"| F["Increment blocked counter"]
-    E --> G["Replan with updated belief"]
+    E --> G["Re-boxelize if registry dirty"]
     F --> G
-    G --> B
+    G --> H["Replan with updated belief"]
+    H --> B
 ```
 
 ### Belief State Propagation
 
-Across replanning cycles, the following information is preserved:
-
 | Information | How It Propagates |
 |-------------|-------------------|
-| Known-empty shadows | `known_empty_shadows` set grows monotonically. Each replan excludes already-sensed shadows via KIF facts. |
-| Moved occluders | `occluders_moved` dict maps relocated objects to their new positions. Each replan places them at their destinations. |
-| Robot configuration | `current_config` is read from PyBullet's actual joint state, not from the previous plan's expected outcome. |
+| Known-empty shadows | `BeliefState.get_known_empty_shadows()` grows monotonically; each replan excludes already-sensed shadows via KIF facts. |
+| Moved occluders | `BeliefState.occluders_moved` maps relocated objects to their new boxels; each replan places them at their destinations. |
+| Robot configuration | `current_config` is read from PyBullet's actual joint state, not the previous plan's expected outcome. |
+| Held object | If the robot is still holding something when a plan finishes or fails, `held_obj` is threaded into the next `plan()` (audit #58). |
+| Free-space partition | `reboxelize_free_space()` runs before the next `plan()` whenever the registry is dirty (see [Spatial Reasoning](Spatial_Reasoning)). |
 
-### Convergence Guarantee
+### Convergence
 
-For N shadow candidates, the system converges in at most N replan cycles (one per empty shadow). The `max_replans` formula `4*N + 1` provides additional margin for retry attempts on blocked shadows. Each replan searches strictly fewer candidates because `known_empty_shadows` grows monotonically.
+For N shadow candidates the system converges in at most N replan cycles (one per empty shadow), because the known-empty set grows monotonically and each replan searches strictly fewer candidates. The execution loop's `max_replans` budget adds margin for blocked-shadow retries -- see [Execution Pipeline](Execution_Pipeline).
 
 ### Debug Export
 
-`export_problem_pddl(filepath)` writes the static portion of the PDDL problem to a file for offline analysis with external PDDL tools. The exported file is saved as an artefact in the run log directory.
+`export_problem_pddl()` writes the static portion of the PDDL problem to `pddl/problem_debug.pddl` for offline analysis. Stream-certified facts (`kin_solution`, `motion`, `valid_grasp`) are absent because they are certified at runtime. The exported file is archived in the run log directory.
 
 ---
 
@@ -227,7 +196,7 @@ For N shadow candidates, the system converges in at most N replan cycles (one pe
 - [PDDL Domain Reference](PDDL_Domain_Reference) -- The formal PDDL domain (actions, predicates, derived predicates).
 - [Robot Control and Streams](Robot_Control_and_Streams) -- The stream generators that produce geometric solutions.
 - [Execution Pipeline](Execution_Pipeline) -- How plans are executed and how replanning is triggered.
-- [Core Data Structures](Core_Data_Structures) -- `BoxelRegistry`, `RobotConfig`, `Trajectory`, `Grasp`.
+- [Core Data Structures](Core_Data_Structures) -- `BoxelRegistry`, `RobotConfig`, `Trajectory`, `Grasp`, `BeliefState`.
 - [Design Decisions](Design_Decisions) -- Why optimistic sensing with replanning was chosen over conditional planning.
 
 ---

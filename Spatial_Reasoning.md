@@ -4,219 +4,173 @@
 
 ## Overview
 
-The spatial reasoning subsystem transforms raw object detections into a complete, typed spatial map of the workspace. It answers three questions: where are the objects (object boxels), what is hidden behind them (shadow boxels), and where is the empty space (free-space boxels). These three boxel types together form the `BoxelRegistry` that the [Planning System](Planning_System) uses as its world model. The subsystem spans three modules: `shadow_calculator.py`, `free_space.py`, and `cell_merger.py`, with the final assembly in `boxel_data.py`.
+The spatial reasoning subsystem transforms raw object detections into a complete, typed spatial map of the workspace. It answers three questions: where are the objects (object boxels), what is hidden behind them (shadow boxels), and where is the empty space (free-space boxels). These three boxel types form the `BoxelRegistry` that the [Planning System](Planning_System) uses as its world model.
+
+The subsystem spans five modules: `shadow_calculator.py`, `free_space.py`, `cell_merger.py`, `uniform_grid.py`, and `reboxelize.py`. All of them now operate directly on `BoxelData` (audit #35 removed the older `Boxel` type).
 
 ---
 
 ## Shadow Calculation
 
-**Module:** `shadow_calculator.py`  
-**Class:** `ShadowCalculator`
+**Module:** `shadow_calculator.py` -- **Class:** `ShadowCalculator`
 
-The shadow calculator computes the regions on the table that are occluded from the camera's viewpoint by each object. These shadow regions are where hidden targets might be located.
+The shadow calculator computes the regions on the table occluded from the camera's viewpoint by each object. These shadow regions are where hidden targets might reside.
 
 ### Algorithm
-
-The algorithm uses PyBullet raycasting to project object silhouettes onto the table surface:
 
 ```mermaid
 flowchart TD
     A["1. Identify back corners of object AABB"] --> B["2. Cast rays outward from corners"]
-    B --> C["3. Collect hit points on table/far plane"]
-    C --> D["4. Build initial shadow AABB from hit points"]
-    D --> E["5. Subtract object from shadow"]
+    B --> C["3. Collect hit points; clamp to table"]
+    C --> D["4. Build initial shadow AABB; subtract occluder"]
+    D --> E["5. Two-slab lateral tightening"]
     E --> F["6. Split around intersecting obstacles"]
     F --> G["7. Discard degenerate fragments"]
     G --> H["Shadow Boxels"]
 ```
 
-**Step 1 -- Back-corner identification:**
-For each object, compute the AABB corners. Identify the "back" corners -- those facing away from the camera. This is determined by the dot product of the camera-to-corner vector with the camera-to-object-center vector: corners where the projection exceeds the center's projection are "back" corners.
+**Step 1 -- Back-corner identification.** For each of the 8 object AABB corners, compute the dot product of `(corner - center)` with the camera-to-object direction. Corners with a strictly positive dot product face away from the camera and are kept. If none qualify, all 8 corners are used.
 
-**Step 2 -- Ray casting:**
-Cast rays from each back corner outward (away from the camera), extending up to `max_ray_distance` (5.0 m). These rays trace the shadow boundary: they start at the occluder's silhouette edge and project toward the table.
+**Step 2 -- Ray casting.** From each back corner, cast a ray away from the camera, extended by `max_dist = 5.0` m. `p.rayTestBatch(..., numThreads=0)` is used (audit #69).
 
-**Step 3 -- Hit point collection:**
-Collect the world-space hit points from `p.rayTestBatch()`. Points are clamped to the table bounds (`table_x_range`, `table_y_range`) to prevent shadows from extending off the workspace.
+**Step 3 -- Hit-point collection.** Hit points are clamped to `table_x_range`, `table_y_range`, and floored to the table Z. Rays that miss are projected analytically onto the table plane.
 
-**Step 4 -- Initial shadow AABB:**
-Construct a bounding box from all hit points and the object's back face. The shadow's Z range spans from the table surface up to at least the object's height (conservative overestimate).
+**Step 4 -- Initial AABB and occluder subtraction.** A bounding box is built from the hit points and the object's back face; its top is forced at least as high as the object. The occluder itself is then subtracted by shifting the shadow's near face to the occluder's far face along the dominant shadow-direction axis.
 
-**Step 5 -- Object subtraction:**
-The initial shadow AABB overlaps with the occluder itself. The occluder is subtracted by splitting the shadow along the primary shadow direction axis, keeping only the portion behind the occluder.
+**Step 5 -- Two-slab lateral tightening (audit #72).** The shadow is split at its depth midpoint into a **near slab** (adjacent to the occluder) and a **far slab**. The near slab is clamped laterally to the occluder's own perpendicular extent; the far slab keeps the full hit-point spread. This removes lateral overhang where the shadow is geometrically wider than the occluder near it.
 
-**Step 6 -- Obstacle splitting:**
-For each other object in the scene, check if its AABB intersects any current shadow fragment. If so, use `_subtract_aabb()` to carve the obstacle out of the shadow. This produces up to 6 fragments per subtraction (one per face of the obstacle's AABB). Fragments that are "downstream" of the obstacle (closer to the camera than the obstacle) are discarded.
+**Step 6 -- Obstacle splitting.** For every other object that intersects a shadow fragment, `_subtract_aabb()` carves the obstacle out (see below).
 
-**Step 7 -- Degenerate filtering:**
-Fragments with any extent below `MIN_EXTENT` (0.001 m) are discarded.
-
-### Parameters
-
-| Parameter | Value | Source | Explanation |
-|-----------|-------|--------|-------------|
-| `max_ray_distance` | 5.0 m | `shadow_calculator.py` | Maximum ray travel distance. Far exceeds workspace bounds. |
-| `MIN_EXTENT` | 0.001 m | `shadow_calculator.py` | Minimum valid extent for a shadow fragment. |
-| `downstream_tolerance` | 1e-4 m | `shadow_calculator.py` | Tolerance for downstream fragment detection. |
-| `camera_position` | `[0.5, -0.8, 0.7]` | From `BoxelTestEnv` | Determines shadow projection direction. |
-| `table_surface_height` | ~0.325 m | From `BoxelTestEnv` | Shadow Z minimum. |
-| `table_x_range` | `(0.0, 1.0)` | From `BoxelTestEnv` | Clamps shadow X extent. |
-| `table_y_range` | `(-0.5, 0.5)` | From `BoxelTestEnv` | Clamps shadow Y extent. |
+**Step 7 -- Degenerate filtering.** Fragments with any half-extent at or below `MIN_EXTENT = 0.001` m are discarded.
 
 ### AABB Subtraction (`_subtract_aabb`)
 
-When an obstacle intersects a shadow, the shadow is split into up to 6 axis-aligned fragments:
+When an obstacle intersects a shadow, the shadow is split by six ordered axis-aligned slab cuts (-X, +X, -Y, +Y, -Z, +Z). Each cut narrows the residual so subsequent cuts only carve what remains. After cutting, `_is_downstream()` discards fragments closer to the camera than the obstacle (using a `1e-4` m tolerance) -- those would not actually be shadowed.
 
-| Fragment | Region |
-|----------|--------|
-| X-negative | Shadow portion with `x < obstacle.x_min` |
-| X-positive | Shadow portion with `x > obstacle.x_max` |
-| Y-negative | Remaining portion with `y < obstacle.y_min` |
-| Y-positive | Remaining portion with `y > obstacle.y_max` |
-| Z-negative | Remaining portion with `z < obstacle.z_min` |
-| Z-positive | Remaining portion with `z > obstacle.z_max` |
+### Parameters
 
-Each split operates on the residual after previous splits, preventing double-counting.
+| Parameter | Value | Explanation |
+|-----------|-------|-------------|
+| `max_dist` | 5.0 m | Ray length past each back corner. |
+| `MIN_EXTENT` | 0.001 m | Minimum valid half-extent for a shadow fragment. |
+| Downstream tolerance | 1e-4 m | Tolerance for downstream-fragment rejection. |
+| `numThreads` | 0 | Lets Bullet choose the thread count for `rayTestBatch`. |
 
 ---
 
-## Free Space Generation
+## Free Space Generation (Semantic Baseline)
 
-**Module:** `free_space.py`  
-**Class:** `FreeSpaceGenerator`
+**Module:** `free_space.py` -- **Class:** `FreeSpaceGenerator`
 
-The free-space generator discretizes the workspace volume above the table into cells, marking each as free (no overlap with any known boxel) or occupied. Free cells become candidate locations where the robot can place relocated occluders.
+The free-space generator discretizes the workspace volume above the table into cells, marking each as FREE (no overlap with any known boxel) or OCCUPIED. Free cells become candidate placement locations for relocated occluders.
 
-### Algorithm
-
-The algorithm uses a BFS (breadth-first search) octree subdivision:
+### Octree Algorithm
 
 ```mermaid
 flowchart TD
     A["Root node covers entire workspace"] --> B{"Overlaps any known boxel?"}
-    B -->|No| C["Mark FREE, add as Boxel"]
-    B -->|Yes| D{"Extent > min_resolution?"}
+    B -->|No| C["Mark FREE, emit FREE_SPACE BoxelData"]
+    B -->|Yes| D{"max dimension > min_resolution?"}
     D -->|No| E["Mark OCCUPIED, discard"]
     D -->|Yes| F["Mark MIXED, subdivide into 8 children"]
     F --> B
 ```
 
-**Root node:**
-Covers the workspace bounds: X `[0, 1]` m, Y `[-0.5, 0.5]` m, Z `[table_surface, table_surface + 0.5]` m.
+The algorithm is a **breadth-first octree subdivision**. The root covers the workspace: X and Y from `table_x_range`/`table_y_range`, Z from the table surface up `0.5` m. Each MIXED node splits into 8 octant children. A node becomes a leaf when it is FREE (no overlap) or OCCUPIED (overlaps a boxel but its longest dimension is at or below `min_resolution`). FREE leaves are emitted as `FREE_SPACE` `BoxelData` with empty IDs; the caller assigns IDs via `registry.add_boxel()`.
 
-**Subdivision:**
-Each MIXED node is split into 8 equal children (octants). Children inherit half the parent's extent in each dimension.
+### `min_resolution` and the Auto-Cell Clamp
 
-**Termination:**
-A node becomes a leaf when either:
-- It has no overlap with any known boxel (FREE).
-- Its maximum dimension is at or below `min_resolution` (OCCUPIED).
+The constructor default for `min_resolution` is `0.035` m, but `test_full_pipeline.py` **overwrites it at runtime**. It first computes `auto_cell = (largest object AABB extent) + 0.01` m, then sets the effective resolution by a three-way branch (audit #67, #77):
 
-**Output:**
-All FREE leaf nodes are converted to `Boxel` objects with `is_free=True` and `object_name="free_space"`.
+| Baseline | `--min-boxel-size` | Effective resolution |
+|----------|--------------------|----------------------|
+| `semantic` | not given | `auto_cell` |
+| `semantic` | given explicitly | the raw `--min-boxel-size` value (may be finer than `auto_cell`) |
+| `uniform` | -- | `max(--uniform-cell-size, auto_cell)` |
 
-### Parameters
+The explicit `--min-boxel-size` opt-out (audit #77) lets the semantic baseline produce sub-`auto_cell` boxels for the anytime-compactness sweep.
 
-| Parameter | Value | Explanation |
-|-----------|-------|-------------|
-| `min_resolution` | 0.035 m | Minimum cell size. Approximately half the target object size (0.08 m), ensuring free cells are large enough to hold targets. |
-| `workspace_height` | 0.5 m | Height of the workspace volume above the table. |
+### `split_free_boxel`
+
+A module-level helper used during post-placement updates. It subtracts a placed object's AABB from a free-space boxel using the same six-axis slab-cut pattern, keeping all surrounding fragments. Fragments below a `0.005` m half-extent are discarded.
 
 ---
 
 ## Cell Merging
 
-**Module:** `cell_merger.py`  
-**Class:** `CellMerger`
+**Module:** `cell_merger.py` -- **Class:** `CellMerger`
 
-The octree produces many small free-space cells. The cell merger combines adjacent, axis-aligned cells into larger convex regions to reduce the number of boxels the planner must reason about.
+The octree produces many small free-space cells. The cell merger combines adjacent, axis-aligned cells into larger convex regions to reduce the number of boxels the planner reasons over. (The uniform baseline skips merging -- see below.)
 
 ### Algorithm
 
-The merger runs iterative greedy passes:
+The merger runs iterative greedy passes (up to `max_iterations = 100`):
 
-1. **For each pair of boxels**, check if they can be merged:
-   - They must share a face (aligned on 2 axes, adjacent on the third).
-   - The shared face dimensions must match within tolerance.
-2. **Among all mergeable pairs**, select the merge with the highest quality score.
-3. **Merge** the selected pair into a single larger boxel.
-4. **Repeat** until no more merges are possible, or `max_iterations` is reached.
+1. For each pair of free-space boxels, `_try_merge()` checks mergeability.
+2. Among all valid merges for a boxel, the one with the highest quality score is selected.
+3. The selected pair is merged into a single larger boxel.
+4. Repeat until a pass produces no merges.
 
 ### Merge Conditions (`_try_merge`)
 
-Two boxels are mergeable if:
-- They are aligned on exactly 2 of 3 axes (shared face dimensions match within `tolerance`).
-- They are adjacent on the remaining axis: `a_max[axis] ≈ b_min[axis]` or vice versa.
+Two boxels are mergeable along an axis if they are **aligned on the other two axes** (min and max corners match within `tolerance = 1e-4` m) **and adjacent on the merge axis** (one boxel's max face meets the other's min face within tolerance). All three axes are tried.
 
 ### Merge Quality (`_merge_quality`)
 
-When multiple merges are possible, the algorithm prefers merges that produce more cubic (isotropic) results. The quality metric is the ratio of the smallest to largest extent of the merged boxel. A perfect cube scores 1.0; an elongated slab scores near 0.
+The quality score is the ratio of the merged boxel's smallest half-extent to its largest. A perfect cube scores `1.0`; an elongated slab scores near `0`. The merger prefers more cubic results.
 
-### Parameters
+---
 
-| Parameter | Value | Explanation |
-|-----------|-------|-------------|
-| `tolerance` | 1e-4 m | Tolerance for face alignment and adjacency checks. |
-| `max_iterations` | 100 | Maximum number of merge passes before stopping. |
+## Free Space Generation (Uniform Baseline)
 
-### Post-Processing
+**Module:** `uniform_grid.py` -- **Class:** `UniformGridGenerator`
 
-After merging, all remaining boxels are updated:
-- `object_name` is set to `"free_space_merged"`.
-- `is_free` is set to `False` (distinguishes merged from raw free-space).
+The uniform-grid generator is the **baseline** discretization, selected with `--baseline uniform`. Instead of an adaptive octree, it lays a static uniform 3D lattice of equal cubic cells over the same workspace volume.
 
-The wrapper function `merge_free_space_cells(free_boxels)` provides a convenient entry point used by `test_full_pipeline.py`.
+- The lattice is precomputed once in the constructor and reused by every `generate()` call.
+- The default `cell_size` is `0.05` m, but it is clamped up to `auto_cell` (the largest object AABB + 1 cm) because a uniform cell finer than the largest object would make placement infeasible (audit #66).
+- `generate()` filters the lattice: a cell is kept as a `FREE_SPACE` boxel only if it does not overlap any known boxel.
+- Crucially, the uniform baseline **skips cell merging** -- merging uniform cubes would defeat the "strict static lattice" property that makes the comparison meaningful.
+
+When `use_uniform_grid` is `True`, `BoxelTestEnv.generate_free_space()` dispatches here instead of to the octree. See [Evaluation Framework](Evaluation_Framework) for how the baselines are compared.
+
+---
+
+## Re-Boxelization
+
+**Module:** `reboxelize.py` -- **Function:** `reboxelize_free_space`
+
+After an occluder is relocated, the free-space partition becomes stale. `reboxelize_free_space()` refreshes it between replans:
+
+1. Snapshot the registry's current free-space boxels.
+2. Re-run free-space generation over the current obstacles (octree or uniform grid).
+3. Merge the result for the semantic baseline; keep raw cells for uniform.
+4. **Diff** the new cells against the snapshot (AABB equality within `1e-4` m): unchanged cells keep their IDs, removed cells are dropped, genuinely new cells are registered.
+5. Call `registry.mark_clean()`.
+
+### The Registry Dirty Flag
+
+`BoxelRegistry` carries a `_dirty` flag (exposed as the `dirty` property):
+
+- **Set** by `update_after_place()` (a `place` action consumed a free boxel) and after an emergency drop in `execution.py`.
+- **Checked** at the top of every replan iteration in `test_full_pipeline.py` -- if `registry.dirty`, `reboxelize_free_space()` runs before the next `planner.plan()` call.
+- **Cleared** by `mark_clean()` at the end of re-boxelization.
+
+This ensures the planner always sees an up-to-date free-space partition while avoiding a redundant octree+merge pass when a sensing action already triggered re-boxelization.
 
 ---
 
 ## Registry Construction
 
-**Module:** `boxel_data.py`  
-**Function:** `create_boxel_registry_from_boxels(boxels: List[Boxel]) -> BoxelRegistry`
-
-This function is the final assembly step: it takes the flat list of `Boxel` objects (object boxels + shadow boxels + merged free-space boxels) and converts them into a typed `BoxelRegistry` with unique IDs and relationships.
-
-### Process
-
-1. **Type inference**: Each `Boxel` is classified as:
-   - `OBJECT` if `object_name` is set and not a free-space name.
-   - `SHADOW` if `is_shadow` is `True`.
-   - `FREE_SPACE` if `is_free` is `True` or `object_name` contains `"free_space"`.
-
-2. **ID assignment**: Each boxel receives a unique ID from the registry's counter:
-   - Object boxels: `obj_000`, `obj_001`, ...
-   - Shadow boxels: `shadow_000`, `shadow_001`, ...
-   - Free-space boxels: `free_000`, `free_001`, ...
-
-3. **Geometry conversion**: `Boxel.center` and `Boxel.extent` are converted to `BoxelData.min_corner` and `BoxelData.max_corner`.
-
-4. **Shadow-object linking**: For each shadow boxel, the function finds the object boxel whose name matches `shadow.object_name` (the occluder) and sets:
-   - `shadow.created_by_boxel_id` = object boxel's ID.
-   - `shadow.created_by_object` = occluder's name.
-   - Object boxel's `shadow_boxel_ids` list includes the shadow's ID.
-
-5. **Surface detection**: All boxels touching the table surface (Z_min within tolerance of `surface_z`) are tagged with `on_surface="table"`.
-
-### Output
-
-A `BoxelRegistry` containing all classified boxels, serializable to JSON and consumable by the [Planning System](Planning_System).
-
-### Typical Counts (Default Scene)
-
-| Type | Count | Notes |
-|------|-------|-------|
-| Object boxels | ~7 | 3 occluders + 4 visible targets (hidden targets excluded) |
-| Shadow boxels | ~6 | 1-3 shadows per occluder, split around obstacles |
-| Free-space boxels | ~45-50 | After octree subdivision + merging |
-| **Total** | **~57** | |
+The `BoxelRegistry` ([Core Data Structures](Core_Data_Structures)) is built directly: `test_full_pipeline.py` instantiates `BoxelRegistry()` and calls `add_boxel()` for every object, shadow, and merged free-space boxel. `add_boxel()` assigns each boxel a unique typed ID (`obj_NNN`, `shadow_NNN`, `free_NNN`). Shadow-to-object links (`created_by_boxel_id`, `shadow_boxel_ids`) are populated during boxel generation, and table-contacting boxels are tagged `on_surface="table"`. The registry is serialized to `boxel_data.json` and consumed by the [Planning System](Planning_System).
 
 ---
 
 **See Also:**
-- [Core Data Structures](Core_Data_Structures) -- `Boxel`, `BoxelData`, `BoxelRegistry`, `OctreeNode`.
+- [Core Data Structures](Core_Data_Structures) -- `BoxelData`, `OctreeNode`, `BoxelRegistry`.
 - [Scene Environment](Scene_Environment) -- Where `generate_boxels()` and `generate_free_space()` are called.
-- [Planning System](Planning_System) -- How the `BoxelRegistry` feeds into PDDL problem construction.
-- [Architecture Overview](Architecture_Overview) -- Where spatial reasoning fits in the data flow.
+- [Planning System](Planning_System) -- How the `BoxelRegistry` feeds PDDL problem construction.
+- [Evaluation Framework](Evaluation_Framework) -- The semantic-vs-uniform baseline comparison.
 
 ---
 

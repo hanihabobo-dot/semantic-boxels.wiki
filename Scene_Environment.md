@@ -4,236 +4,237 @@
 
 ## Overview
 
-The scene environment module (`boxel_env.py`) is responsible for setting up and managing the PyBullet simulation that the entire system operates within. It creates the physical world -- table, robot, occluders, and targets -- configures the camera, and provides the perception interface that produces boxels from the scene. The `BoxelTestEnv` class is the central facade through which the [Execution Pipeline](Execution_Pipeline) interacts with the physics simulation.
+The scene environment module (`boxel_env.py`) sets up and manages the PyBullet simulation that the entire system operates within. It creates the physical world -- table, robot, occluders, and targets -- configures the camera, and provides the perception interface that produces boxels from the scene. The `BoxelTestEnv` class is the central facade through which the [Execution Pipeline](Execution_Pipeline) interacts with the physics simulation.
 
 ---
 
 ## BoxelTestEnv
 
-`BoxelTestEnv` is the main environment class. It owns the PyBullet physics client, the scene objects, the camera parameters, and the helper modules for spatial reasoning.
+`BoxelTestEnv` owns the PyBullet physics clients, the scene objects, the camera parameters, and the helper modules for spatial reasoning.
 
 ### Constructor
 
 ```python
-BoxelTestEnv(gui=True, scene_config=None)
+BoxelTestEnv(
+    gui=True, scene_config=None,
+    camera_position=None, camera_target=None, camera_up=None,
+    image_width=640, image_height=480, fov=60.0,
+    near_plane=0.01, far_plane=5.0,
+    window_width=1280, window_height=600,
+)
 ```
 
-| Parameter | Type | Default | Explanation |
-|-----------|------|---------|-------------|
-| `gui` | `bool` | `True` | Whether to open a PyBullet GUI window. Set `False` for headless runs. |
-| `scene_config` | `Optional[SceneConfig]` | `None` | Scene to create. If `None`, uses `default_scene()`. |
+| Parameter | Default | Explanation |
+|-----------|---------|-------------|
+| `gui` | `True` | Open a PyBullet GUI window. `False` runs headless (`DIRECT`). |
+| `scene_config` | `None` | Scene to create. `None` uses `default_scene()`. |
+| `camera_position` / `camera_target` / `camera_up` | `None` | Override the semantic camera pose; `None` uses the defaults below. |
+| `image_width` / `image_height` | `640` / `480` | Camera image resolution. |
+| `fov` | `60.0` | Vertical field of view in degrees. |
+| `near_plane` / `far_plane` | `0.01` / `5.0` | Render distances in meters. |
 
-The constructor performs:
+The constructor connects to PyBullet, sets gravity, calls `_setup_scene()`, initializes the helper modules (`ShadowCalculator`, `FreeSpaceGenerator`, `UniformGridGenerator`, `BoxelVisualizer`), and stores camera parameters.
 
-1. Connects to PyBullet (GUI or DIRECT mode).
-2. Sets gravity to 9.81 m/s^2 downward.
-3. Calls `_setup_scene()` to create all physical objects.
-4. Initializes helper modules: `ShadowCalculator`, `FreeSpaceGenerator`, `BoxelVisualizer`.
-5. Stores camera parameters (position, target, FOV, resolution).
+### Dual PyBullet Clients
+
+`BoxelTestEnv` maintains **two** PyBullet connections (audit #46):
+
+| Attribute | Mode | Purpose |
+|-----------|------|---------|
+| `client_id` | GUI or `DIRECT` | Execution and rendering. |
+| `plan_client_id` | `DIRECT` | A mirrored scene used for planning-time collision checks, so the GUI stays interactive during long `planner.plan()` calls. |
+
+`sync_to_plan_client()` mirrors body poses and robot joint state into the plan client before each replan; `plan_body_id()` translates a GUI-side body ID to its plan-client counterpart.
 
 ### Key Attributes
 
-| Attribute | Type | Explanation |
-|-----------|------|-------------|
-| `client_id` | `int` | PyBullet physics client ID. Passed to the planner and streams. |
-| `robot_id` | `int` | PyBullet body ID of the Franka Panda robot. |
-| `table_id` | `int` | PyBullet body ID of the table. |
-| `plane_id` | `int` | PyBullet body ID of the ground plane. |
-| `occluder_ids` | `Dict[str, int]` | Maps occluder names to PyBullet body IDs. |
-| `target_ids` | `Dict[str, int]` | Maps target names to PyBullet body IDs. |
-| `objects` | `Dict[str, ObjectInfo]` | All scene objects indexed by name. |
-| `camera_position` | `list` | Camera world position `[0.5, -0.8, 0.7]`. |
-| `camera_target` | `list` | Camera look-at point `[0.5, 0.0, 0.5]`. |
-| `table_surface_height` | `float` | Z coordinate of the table top (~0.325 m). |
-| `table_x_range` | `tuple` | Table extent in X: `(0.0, 1.0)` meters. |
-| `table_y_range` | `tuple` | Table extent in Y: `(-0.5, 0.5)` meters. |
+| Attribute | Value | Explanation |
+|-----------|-------|-------------|
+| `camera_position` | `[0.1, -0.8, 0.7]` | Default semantic camera world position. |
+| `camera_target` | `[0.1, 0.0, 0.5]` | Default camera look-at point. |
+| `camera_up` | `[0, 0, 1]` | World Z-up. |
+| `table_surface_height` | `~0.325` m | Z coordinate of the table top. |
+| `table_x_range` | `(-0.4, 0.6)` | Workspace extent in X (shadows / free space). |
+| `table_y_range` | `(-0.5, 0.5)` | Workspace extent in Y. |
+| `_SAFE_TABLE_X_RANGE` | `(-0.1, 0.70)` | Reach-constrained spawn window in X. |
+| `_SAFE_TABLE_Y_RANGE` | `(-0.40, 0.40)` | Reach-constrained spawn window in Y. |
+| `_TABLE_PLACE_X_RANGE` | `(-0.20, 0.60)` | Unconstrained spawn window in X. |
+| `_TABLE_PLACE_Y_RANGE` | `(-0.50, 0.50)` | Unconstrained spawn window in Y. |
+| `_ROBOT_BASE_XY` | `(-0.4, 0.0)` | Franka Panda base position. |
+| `_PANDA_REACH_RADIUS` | `0.65` m | Reach disk radius used by `constrain_to_reach`. |
+| `use_uniform_grid` | `False` | When `True`, free-space generation uses the uniform-grid baseline. |
+| `objects` | `Dict[str, ObjectInfo]` | All scene objects, including `"plane"`, `"table"`, `"robot"`. |
+
+### Key Methods
+
+| Method | Behavior |
+|--------|----------|
+| `get_camera_observation()` | Returns a `CameraObservation`. In GUI mode also renders RGB+depth. |
+| `generate_boxels(visible_objects)` | Produces OBJECT + SHADOW `BoxelData` for visible objects. |
+| `generate_free_space(known_boxels, visualize=False)` | Dispatches to `FreeSpaceGenerator` (octree) or `UniformGridGenerator` per `use_uniform_grid`. |
+| `oracle_detect_objects(check_occlusion=True)` | Returns `(visible_names, all_poses)` via corner raycasting. |
+| `update_object_positions()` | Syncs `ObjectInfo` poses from live PyBullet state. |
+| `set_uniform_cell_size(cell_size)` | Rebuilds the uniform-grid generator at a new cell size. |
+| `annotate_free_space_surface(free_boxels)` | Tags table-contacting free boxels with `on_surface="table"`. |
+| `sync_to_plan_client(held_body_id=None)` | Mirrors the scene into the plan client before replanning. |
+| `step_simulation(num_steps=1)` | Steps the GUI physics client. |
+| `reset(scene_config=None)` | Tears down and rebuilds the scene on both clients. |
+| `close()` | Disconnects both PyBullet clients. |
 
 ---
 
 ## Scene Layout
 
-The simulation uses a fixed coordinate frame where the table occupies the positive-X half of the workspace.
+The simulation uses a fixed coordinate frame. The robot sits at negative X and reaches across the table toward positive X.
 
 ```mermaid
 graph LR
     subgraph workspace ["Workspace (top-down view)"]
         direction TB
         Robot["Franka Panda<br/>[-0.4, 0, 0]"]
-        Table["Table<br/>X: [0, 1]<br/>Y: [-0.5, 0.5]"]
-        Camera["Camera<br/>[0.5, -0.8, 0.7]"]
+        Table["Workspace<br/>X: [-0.4, 0.6]<br/>Y: [-0.5, 0.5]"]
+        Camera["Camera<br/>[0.1, -0.8, 0.7]"]
     end
 ```
 
-### Physical Dimensions
+### Default Scene Objects
 
-| Entity | Position | Dimensions | Notes |
-|--------|----------|-----------|-------|
-| Ground plane | Origin | Infinite | PyBullet built-in `plane.urdf` |
-| Table | `[0.5, 0.0, 0.0]` | 1.0 x 1.0 m surface | Surface height ~0.325 m after URDF offset |
-| Franka Panda | `[-0.4, 0.0, 0.0]` | Standard URDF | Base on ground plane, reaches across table |
-| Occluders | Various on table | Default: 0.15 m cubes | 3 in default scene |
-| Targets | Various behind occluders | Default: 0.08 m cubes | 4 in default scene |
-| Camera | `[0.5, -0.8, 0.7]` | N/A | Fixed overhead, looking at `[0.5, 0, 0.5]` |
+`default_scene()` creates a deterministic, hardcoded scene with no randomization:
 
-### Default Object Positions
+**Occluders** -- 3 boxes, half-extent `0.0375` m (7.5 cm cubes):
 
-**Occluders** (default scene):
+| Name | Position (X, Y) | Color |
+|------|-----------------|-------|
+| `red_object` | `(0.1, 0.2)` | Red |
+| `green_object` | `(0.2, -0.1)` | Green |
+| `orange_object` | `(0.0, -0.2)` | Orange |
 
-| Name | Position (X, Y) | Size | Color |
-|------|-----------------|------|-------|
-| `occluder_1` | `(0.5, 0.2)` | 0.15 m cube | Red |
-| `occluder_2` | `(0.3, -0.1)` | 0.15 m cube | Red |
-| `occluder_3` | `(0.7, -0.1)` | 0.15 m cube | Red |
+**Targets** -- 4 boxes, half-extent `0.02` m (4 cm cubes):
 
-**Targets** (default scene):
+| Name | Position (X, Y) | Color |
+|------|-----------------|-------|
+| `blue_target` | `(0.1, 0.4)` | Blue |
+| `cyan_target` | `(0.2, 0.1)` | Cyan |
+| `purple_target` | `(0.0, -0.1)` | Purple |
+| `yellow_target` | `(0.3, -0.2)` | Yellow |
 
-| Name | Position (X, Y) | Size | Color |
-|------|-----------------|------|-------|
-| `target_1` | `(0.5, 0.35)` | 0.08 m cube | Blue |
-| `target_2` | `(0.3, 0.1)` | 0.08 m cube | Blue |
-| `target_3` | `(0.7, 0.1)` | 0.08 m cube | Blue |
-| `target_4` | `(0.5, -0.25)` | 0.08 m cube | Blue |
-
-All objects are placed with their base on the table surface. The Z coordinate is computed as `table_surface_height + half_height`.
+Objects are placed with their base on the table surface; the Z coordinate is `table_surface_height + half_height`. Object names and the 7-color `OBJECT_COLORS` palette (red, green, orange, blue, cyan, purple, yellow) are shared by all presets.
 
 ---
 
 ## Scene Setup (`_setup_scene`)
 
-The `_setup_scene()` method is called once during construction. It performs the following sequence:
+`_setup_scene()` is called once during construction:
 
 1. **Load ground plane** -- `p.loadURDF("plane.urdf")`.
-2. **Load table** -- `p.loadURDF("table/table.urdf")` at `[0.5, 0, 0]`. The table surface height is extracted from the AABB.
-3. **Load Franka Panda** -- `p.loadURDF("franka_panda/panda.urdf")` at `[-0.4, 0, 0]` with fixed base. Joints are set to `REST_POSES` from `robot_utils.py`. Gripper is opened.
-4. **Create occluders** -- Iterates over `scene_config.occluders`, creating each with `p.createCollisionShape()` + `p.createMultiBody()`. Supports BOX, CYLINDER, and SPHERE shapes.
-5. **Create targets** -- Same process for targets.
-6. **Settle physics** -- Runs 10 `p.stepSimulation()` calls to let objects settle under gravity.
+2. **Load table** -- the table is loaded with a Z offset; the surface height (`~0.325` m) is extracted from its AABB.
+3. **Load Franka Panda** -- at `[-0.4, 0, 0]` with a fixed base; joints set to `REST_POSES`; gripper opened.
+4. **Optional tray** -- if `scene_config.enable_tray`, a fixed-base tray is spawned (used by the find-and-tray-stack goal, audit #49).
+5. **Create occluders, then targets** -- each via `p.createCollisionShape()` + `p.createMultiBody()`, supporting BOX, CYLINDER, and SPHERE shapes.
+6. **Settle physics** -- 10 `p.stepSimulation()` steps.
 
 ---
 
 ## Scene Presets
 
-Three preset scene configurations are available via factory functions. These are selected with the `--scene` CLI flag.
+Five preset scene factory functions are available, selected with the `--scene` CLI flag (`default`, `mixed`, `scalability`, `stack`, `random-pairs`).
 
 ### `default_scene()`
 
-The original hardcoded scene with 3 occluder cubes and 4 target cubes at fixed positions. This is the scene used for all development and debugging.
+The deterministic hardcoded scene above -- 3 occluders, 4 targets, fixed positions. Used for development and debugging.
 
-### `mixed_shapes_scene()`
+### `mixed_shapes_scene(seed=42)`
 
-A demonstration scene with diverse object shapes: cylinders, boxes, and spheres of varying sizes. Tests that the spatial reasoning pipeline handles non-cubic geometries.
+A demonstration scene with diverse object shapes: cylinders, boxes, and spheres at fixed positions. Exercises the spatial-reasoning pipeline on non-cubic geometry.
 
-### `scalability_scene(n_occluders, n_targets, seed)`
+### `stack_scene(n_objects=3, seed=0, cube_half_extent=0.025)`
 
-A randomly generated scene for evaluation experiments. Uses `_random_xy_positions()` with rejection sampling to place objects without overlap. The `seed` parameter ensures reproducibility. Intended for use with the systematic evaluation runner (**open issues #9–#12** — see [Known Issues and Roadmap](Known_Issues_and_Roadmap)); manual runs already use this preset via CLI.
+A scene with **no occluders** and `n_objects` identical 5 cm cubes (half-extent `0.025` m), used with `--goal stack`. Positions are randomized with `constrain_to_reach=True` (within the safe window intersected with the Panda reach disk) using seeded rejection sampling.
+
+### `scalability_scene(n_occluders=3, n_targets=4, n_hidden=0, seed=0)`
+
+A randomly generated scene for evaluation. All objects are boxes; occluder half-extents are drawn from `uniform(0.030, 0.045)` and target half-extents from `uniform(0.020, 0.028)`. When `n_hidden > 0`, the first `n_hidden` targets are placed behind occluders via a raycast-verified hidden-position search (`_hidden_xy_positions`, audit #29). Seeded for reproducibility.
+
+### `random_pairs_scene(n_occluders=3, extra_distractors=0, seed=0)`
+
+Wraps `scalability_scene`. The hidden-target count is drawn uniformly from `[1, n_occluders]` by the seeded RNG, and `constrain_to_reach=True` is forced. Total targets = hidden count + `extra_distractors`. The per-run hidden count varies with the seed; the same seed always reproduces the same scene.
 
 ---
 
 ## Camera Model
 
-The system uses a fixed overhead camera for all perception and sensing operations. The camera never moves during a run.
+The system uses a fixed overhead camera for all perception and sensing. The camera never moves during a run.
 
-| Parameter | Value | Explanation |
-|-----------|-------|-------------|
-| Position | `[0.5, -0.8, 0.7]` | Offset from table center, elevated and angled |
-| Target | `[0.5, 0.0, 0.5]` | Look-at point (table center, slightly elevated) |
-| Up vector | `[0, 0, 1]` | World Z-up |
-| FOV | 60 degrees | Vertical field of view |
-| Resolution | 640 x 480 | Width x Height in pixels |
-| Near plane | 0.1 m | Minimum render distance |
-| Far plane | 3.0 m | Maximum render distance |
+| Parameter | Value |
+|-----------|-------|
+| Position | `[0.1, -0.8, 0.7]` |
+| Target | `[0.1, 0.0, 0.5]` |
+| Up vector | `[0, 0, 1]` |
+| FOV | 60 degrees (vertical) |
+| Resolution | 640 x 480 |
+| Near plane | 0.01 m |
+| Far plane | 5.0 m |
 
-The camera parameters are used by:
-- `oracle_detect_objects()` for visibility determination.
-- `ShadowCalculator` for shadow projection direction.
-- `sense_shadow_raycasting()` for sensing ray origins.
+The view matrix is computed with `p.computeViewMatrix(eye, target, up)`; projection with `p.computeProjectionMatrixFOV()`. The GUI's separate ExampleBrowser debug camera is parameterized by yaw/pitch/distance constants (`_DEFAULT_DEBUG_VIS_*`) precomputed to approximate the semantic camera. The camera parameters drive `oracle_detect_objects()`, `ShadowCalculator`'s projection direction, and `sense_shadow_raycasting()`'s ray origins.
 
 ---
 
 ## Oracle Object Detection
 
-`oracle_detect_objects()` determines which scene objects are visible from the camera. It uses PyBullet raycasting rather than rendered images.
+`oracle_detect_objects()` determines which scene objects are visible from the camera using PyBullet raycasting rather than rendered images.
 
 ### Algorithm
 
-For each object in the scene:
+For each object (excluding `"plane"`, `"table"`, `"robot"`):
 
-1. Compute the object's AABB (axis-aligned bounding box) from its position and size.
-2. Generate 8 ray targets at the AABB corners (all combinations of min/max X, Y, Z).
-3. Cast 8 rays from the camera position to these corners using `p.rayTestBatch()`.
-4. The object is **visible** if ANY ray's first-hit body ID matches the object's body ID.
+1. Read the object's live AABB with `p.getAABB()`.
+2. Build **8 ray targets** -- the 8 AABB corners.
+3. Cast 8 rays from the camera with `p.rayTestBatch(..., numThreads=0)`.
+4. The object is **visible** if **any** ray's first hit is that object's body ID.
 
-This multi-ray approach handles partial visibility: even if most of an object is hidden behind an occluder, it is detected as visible if any corner is unobstructed.
-
-### Returns
-
-| Field | Type | Content |
-|-------|------|---------|
-| `visible_objects` | `List[str]` | Names of visible objects |
-| `object_poses` | `Dict[str, Tuple]` | Maps all object names to `(position, orientation)` |
-
-Hidden objects (all rays blocked by other objects) are excluded from `visible_objects` but remain in `object_poses`. This distinction is critical: the planner only reasons about visible objects, but the execution loop can still query hidden objects' positions for ground-truth validation.
+The multi-ray approach handles partial visibility -- an object peeking out from behind an occluder is still detected. The method returns `(visible_objects, object_poses)`; hidden objects are absent from `visible_objects` but remain in `object_poses` for ground-truth queries.
 
 ---
 
-## Observation Pipeline
+## Boxel Generation
 
-The `get_camera_observation()` method orchestrates the full perception cycle:
+`get_camera_observation()` orchestrates perception: it runs `oracle_detect_objects()`, then `generate_boxels()`.
 
-1. Calls `oracle_detect_objects()` to get visible objects and poses.
-2. Calls `generate_boxels(visible_objects)` to compute object and shadow boxels.
-3. Returns a `CameraObservation` containing all results.
+For each visible object, `generate_boxels()`:
 
-The free-space computation is triggered separately via `generate_free_space(known_boxels)` because it depends on having both object and shadow boxels as input.
+1. Computes the object's AABB and creates an OBJECT `BoxelData`.
+2. Calls `ShadowCalculator` to compute shadow regions.
+3. Marks the object boxel `is_occluder=True` if it produces shadows.
 
-### Boxel Generation (`generate_boxels`)
-
-For each visible object:
-
-1. Compute the object's AABB from its position and size.
-2. Create an object `Boxel` with `center`, `extent`, and `object_name`.
-3. Call `ShadowCalculator.calculate_shadow_boxel()` to compute shadow regions.
-4. If shadows are produced, mark the object boxel as `is_occluder = True`.
-
-The result is a flat list of `Boxel` objects (both object and shadow types) that feeds into the free-space generator and ultimately the `BoxelRegistry`.
-
-### Free Space Generation (`generate_free_space`)
-
-Delegates to `FreeSpaceGenerator.generate(known_boxels)`. See [Spatial Reasoning](Spatial_Reasoning) for the octree subdivision algorithm.
-
----
-
-## Environment Management
-
-### `update_object_positions()`
-
-Synchronizes the `objects` dictionary with actual PyBullet poses. Called after physics settling, after pick/place actions, and before replanning. Ensures the planner and execution code always have current object positions.
-
-### `reset(scene_config=None)`
-
-Tears down the current scene and rebuilds it. If a new `scene_config` is provided, uses that; otherwise rebuilds the same scene. Used for batch evaluation runs.
-
-### `close()`
-
-Disconnects the PyBullet client and cleans up resources.
+The result is a `List[BoxelData]` (object + shadow boxels) consumed by free-space generation and the `BoxelRegistry`. Free-space generation is triggered separately via `generate_free_space()` because it requires both object and shadow boxels as input -- see [Spatial Reasoning](Spatial_Reasoning).
 
 ---
 
 ## BoxelVisualizer
 
-`visualization.py` provides the `BoxelVisualizer` class for debug drawing in the PyBullet GUI.
+`visualization.py` provides `BoxelVisualizer` for debug drawing in the PyBullet GUI. It is **enabled by default** when running with the GUI (`draw_boxel_overlays=True`), and can be disabled with `--no-boxel-viz`.
 
-| Method | Explanation |
-|--------|-------------|
-| `draw_boxels(boxels, duration)` | Draws wireframes and semi-transparent phantoms for each boxel. Colors: red (occluder objects), blue (non-occluder objects), gray (shadows), green (free space). |
-| `clear_all()` | Removes all debug drawing items. |
+| Method | Behavior |
+|--------|----------|
+| `draw_boxels(boxels, ...)` | Draws wireframe edges and semi-transparent phantom AABBs for a list of boxels. |
+| `draw_registry(registry, ..., skip_free=True)` | Draws all boxels in a registry; skips free-space boxels by default. |
+| `draw_boxel_data(bd, ...)` | Draws (and tracks) a single boxel for incremental update. |
+| `remove_boxel_viz(boxel_id)` | Removes all visuals for one boxel ID. |
+| `tracks_boxel(boxel_id)` | Whether any visual is still tracked for a boxel ID. |
+| `clear_all()` | Removes all debug items and phantom bodies. |
 
-The visualizer is instantiated in `BoxelTestEnv.__init__()` but is currently not called from active code. It was intentionally disabled to reduce visual noise during pipeline runs. See [Known Issues and Roadmap](Known_Issues_and_Roadmap), #90.
+**Color coding:** shadow boxels gray, free-space boxels cyan, occluder OBJECT boxels red, non-occluder OBJECT boxels blue. The `--show-free` flag includes free-space boxels in the overlay (`skip_free=False`); by default they are hidden to reduce clutter.
+
+---
+
+## Camera Calibration Tool
+
+`tools/calibrate_debug_camera.py` is a one-shot utility that recomputes the GUI debug-camera constants (`_DEFAULT_DEBUG_VIS_*` in `boxel_env.py`). The ExampleBrowser GUI uses a yaw/pitch/distance camera, while the semantic camera uses an eye/target/up matrix. The tool grid-searches yaw/pitch to best match the two parameterizations and prints values to copy into `boxel_env.py`. It must be re-run whenever the semantic camera pose changes.
 
 ---
 
 **See Also:**
-- [Core Data Structures](Core_Data_Structures) -- `ObjectInfo`, `Boxel`, `SceneConfig`, `ObjectSpec`, `CameraObservation`.
+- [Core Data Structures](Core_Data_Structures) -- `ObjectInfo`, `ObjectSpec`, `SceneConfig`, `CameraObservation`.
 - [Spatial Reasoning](Spatial_Reasoning) -- Shadow calculation, free space, and cell merging triggered by this module.
 - [Execution Pipeline](Execution_Pipeline) -- How the environment is used during plan execution.
 - [Architecture Overview](Architecture_Overview) -- Where this module fits in the overall system.

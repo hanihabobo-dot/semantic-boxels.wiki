@@ -4,301 +4,219 @@
 
 ## Overview
 
-This page documents the end-to-end pipeline implemented in `test_full_pipeline.py` -- the main entry point for the Semantic Boxels system. The pipeline proceeds through eight phases: environment setup, perception, spatial reasoning, scenario construction, planning, and execution with reactive replanning. A concrete walkthrough of the default scene demonstrates how all components work together to find a hidden target.
+This page documents the end-to-end pipeline. The main entry point `test_full_pipeline.py` orchestrates six phases -- environment setup, perception, registry creation, scenario construction, the planning/replanning loop, and reporting -- while `execution.py` provides the physical action primitives (pick, place, stack, sense) and `run_logger.py` provides the CLI parser, logging, and run reporting.
 
 ---
 
 ## Pipeline Phases
 
+`main()` proceeds through six phases.
+
 ### Phase 1: Environment Setup
 
-```python
-env = BoxelTestEnv(gui=not args.no_gui, scene_config=scene_config)
-```
+1. Instantiate `BoxelTestEnv(gui=..., scene_config=...)` with the selected scene preset (see [Scene Environment](Scene_Environment)).
+2. Compute `auto_cell` = largest object AABB extent + 0.01 m, and resolve the effective free-space cell size for the chosen baseline (see [Spatial Reasoning](Spatial_Reasoning)).
+3. Run **50 physics settling steps**, then `env.update_object_positions()`.
 
-1. Create the `BoxelTestEnv` with the selected scene preset (see [Scene Environment](Scene_Environment)).
-2. Run 50 physics settling steps (`p.stepSimulation()`) to let objects stabilize under gravity.
-3. Call `env.update_object_positions()` to sync internal state with settled poses.
+### Phase 2: Boxel Calculation
 
-### Phase 2: Camera Observation and Boxel Generation
+1. `env.get_camera_observation()` produces object + shadow boxels.
+2. `env.generate_free_space()` produces free-space boxels (octree or uniform grid).
+3. For the semantic baseline, `merge_free_space_cells()` merges adjacent free cells; the uniform baseline skips this.
+4. `env.annotate_free_space_surface()` tags table-contacting free boxels.
 
-```python
-obs = env.get_camera_observation()
-all_boxels = obs.boxels
-```
+### Phase 3: Registry Creation
 
-1. `oracle_detect_objects()` determines which objects are visible from the camera.
-2. `generate_boxels()` produces object boxels (AABBs) and shadow boxels (via `ShadowCalculator`) for each visible object.
+A `BoxelRegistry` is built from all boxels (objects, shadows, merged free space), saved to `boxel_data.json`, and archived as a run artefact. In GUI mode the `BoxelVisualizer` draws the registry.
 
-### Phase 3: Free Space and Cell Merging
+### Phase 4: Hidden-Object Scenario
 
-```python
-free_space_boxels = env.generate_free_space(all_boxels)
-merged_free = merge_free_space_cells(free_space_boxels)
-all_boxels = all_boxels + merged_free
-```
+The goal is constructed based on `--goal` (see **Goal Modes** below). `oracle_detect_objects()` identifies hidden targets; `compute_shadow_blockers()` builds the `shadow_occluder_map`.
 
-1. `FreeSpaceGenerator` runs octree BFS subdivision over the workspace.
-2. `merge_free_space_cells()` combines adjacent free cells into larger convex regions.
-3. Merged free-space boxels are appended to the full boxel list.
+### Phase 5: Planning Loop
 
-### Phase 4: Registry Creation and Export
+The outer loop manages replanning:
 
 ```python
-registry = create_boxel_registry_from_boxels(all_boxels)
-registry.save_to_json("boxel_data.json")
+belief = BeliefState(shadows, target_name)
+planner = PDDLStreamPlanner(...)
+current_config = planner.home_config
+
+while not loop_done() and plan_count < max_replans:
+    if registry.dirty:
+        reboxelize_free_space(...)
+    env.sync_to_plan_client(held_body_id=held_body_id)
+    plan = planner.plan(...)
+    dispatch_actions(plan)        # may break early on sensing / failure
 ```
 
-1. Convert the flat `Boxel` list into a typed `BoxelRegistry` (see [Spatial Reasoning](Spatial_Reasoning)).
-2. Save to JSON for debugging and artefact archiving.
+Each iteration: re-boxelizes a dirty registry, mirrors the scene into the plan client, calls `planner.plan()`, and dispatches the plan action-by-action. If `planner.plan()` returns `None` while the robot is holding something, an audit-#58 safety net releases the object and retries.
 
-### Phase 5: Hidden-Object Scenario
+**Max-replans budget** (depends on goal):
 
-```python
-# Determine which target is actually hidden in a shadow
-target_name, target_shadow = find_hidden_target(registry, env)
-```
+| Goal | Formula |
+|------|---------|
+| `holding` | `4 * len(shadows) + 1` |
+| `stack` | `2 * stack_height + 3` |
+| `find-and-tray-stack` | `4 * len(shadows) + 2 * len(stack_targets) + 3` |
 
-1. For each target, check if its position falls within any shadow boxel's AABB.
-2. Select one hidden target as the search objective.
-3. If no target is hidden (all visible), the scenario exits -- no search needed.
+### Phase 6: Results and Cleanup
 
-### Phase 6: Shadow Blocker Computation
+The goal is verified by physics (not just symbolic belief -- see **Goal Verification**), `report_run_outcome()` prints the summary and writes `timing_summary.json`, and the environment is closed.
 
-```python
-shadow_occluder_map = compute_shadow_blockers(env, registry)
-```
+---
 
-`compute_shadow_blockers()` uses a 5x5 ray grid per shadow to determine ALL objects blocking the camera's view to each shadow region. This is more comprehensive than just the shadow's creating occluder -- any object in the camera-to-shadow corridor is detected.
+## Goal Modes
 
-The map is `Dict[shadow_id, List[blocker_ids]]` and is passed to the planner for `blocks_view_at` facts.
+The `--goal` flag selects one of three goal modes.
 
-### Phase 7: Planning Loop
+| Goal | Description | Goal AST |
+|------|-------------|----------|
+| `holding` | Find one hidden target and pick it up. | `('holding', target)` |
+| `stack` | Build a randomized tower of `--stack-height` cubes from a `stack` scene. | `('and', ('on', t1, t2), ..., ('on_table', tN))` |
+| `find-and-tray-stack` | Sense for a hidden target, then build a 2-cube tower on a tray: a visible cube on the tray, the hidden cube on the visible cube. | `('and', ('on', visible, tray), ('on', hidden, visible))` |
 
-```python
-belief = BeliefState(shadow_ids)
-max_replans = 4 * len(shadows) + 1
-
-for replan_idx in range(max_replans):
-    plan = planner.plan(
-        current_config=current_config,
-        known_empty_shadows=belief.known_empty_shadows,
-        moved_occluders=belief.occluders_moved
-    )
-    success = execute_plan(plan, ...)
-    if success:
-        break
-```
-
-The outer loop manages replanning. Each iteration:
-1. Constructs a PDDL problem with current belief state.
-2. Calls PDDLStream `solve()` (see [Planning System](Planning_System)).
-3. Executes the plan action-by-action.
-4. If sensing fails (target not found), updates belief and loops.
-
-### Phase 8: Action Execution
-
-Each action in the plan is dispatched to its handler. See the detailed action handlers below.
+`find-and-tray-stack` auto-enables the tray entity in the scene (audit #49). The `stack` and `find-and-tray-stack` goals exercise the `stack` PDDL action and the `compute-stack-kin` stream.
 
 ---
 
 ## Action Handlers
 
+Each action in a plan is dispatched to a handler. The dispatcher iterates actions one at a time and breaks early when sensing yields new information or an action fails.
+
 ### move
 
-**PDDL:** `move(?q1, ?q2, ?b, ?t)`  
-**Handler:** Trajectory waypoint iteration.
-
-```
-For each waypoint in traj.waypoints[1:]:
-    move_robot_smooth(robot_id, waypoint.joint_positions, gui)
-current_config = read actual joint state from PyBullet
-```
-
-The first waypoint is skipped (it is the start configuration). Each subsequent waypoint is executed via position-controlled motor commands. After the full trajectory, the actual joint state is read from PyBullet and stored as `current_config` for the next planning cycle.
+Replays `trajectory.waypoints[1:]` with `move_robot_smooth(steps=30)`. If the robot's actual `current_config` has diverged from the trajectory's start waypoint by more than 0.01 rad, the move is re-planned at runtime via `plan_motion()` (audit #60). After the trajectory, `current_config` is read back from the actual joint state.
 
 ### sense
 
-**PDDL:** `sense(?o, ?region)`  
-**Handler:** Camera raycasting with arm retraction.
-
-**Step 1 -- Move arm home:**
-Before sensing, the arm is moved to the home configuration to prevent it from blocking the camera's view. This is a hidden sub-action not modeled in PDDL (audit **#3**; legacy **#93**; see [Design Decisions](Design_Decisions)).
-
-**Step 2 -- Raycast:**
-`sense_shadow_raycasting()` fires a 7x7 ray grid from the camera into the shadow volume at 3 Z levels:
-
-| Z Level | Height | Purpose |
-|---------|--------|---------|
-| Low | `shadow_z_min + 0.04` | Near the table surface. |
-| Mid | `shadow_z_min + 0.33 * height` | Lower-third of shadow. |
-| High | `shadow_z_min + 0.67 * height` | Upper-third of shadow. |
-
-For each of the 7x7 = 49 XY grid points at each Z level (147 total rays):
-- Cast a ray from the camera to the grid point.
-- Check if the first-hit body is: the target, an occluder, or the robot arm.
-
-**Step 3 -- Outcome determination:**
-
-| Outcome | Condition | Action |
-|---------|-----------|--------|
-| `found_target` | Any ray hits the target's body ID | Mark shadow as `"found"`. Proceed to pick. |
-| `clear_but_empty` | Majority of rays reach the shadow without hitting an occluder, but none hit the target | Mark shadow as `"not_here"`. Add to `known_empty_shadows`. Trigger replan. |
-| `still_blocked` | Majority of rays hit an occluder or robot | Increment blocked counter for this shadow. If 3 consecutive blocked outcomes, mark as empty and move on. Trigger replan. |
+Dispatched to `handle_sense_action()` in `execution.py`. See **Sensing** below.
 
 ### pick
 
-**PDDL:** `pick(?o, ?b, ?g, ?q)`  
-**Handler:** `execute_pick(robot_id, env, obj_name, obj_pos, grasp, config, gui)`
-
-A 6-step choreographed sequence:
-
-| Step | Action | Height | IK Source |
-|------|--------|--------|-----------|
-| 1 | Open gripper | N/A | N/A |
-| 2 | Move to approach | `contact_z + 0.10 m` | `solve_ik()` at approach position |
-| 3 | Lower to contact | Object center + grasp offset | Plan's `config.joint_positions` |
-| 4 | Close gripper | Same | N/A |
-| 5 | Attach constraint | Same | `p.createConstraint(JOINT_FIXED)` |
-| 6 | Lift | `contact_z + 0.25 m` | `solve_ik()` at lift position |
-
-**IK strategy:**
-- The contact position uses the plan's pre-computed IK solution.
-- Approach and lift positions use execution-time IK via `solve_ik()`, since these waypoints are not computed during planning.
-- If contact IK fails, the function returns `None`, triggering a replan.
-
-**Constraint attachment:**
-`p.createConstraint(parentBodyUniqueId=robot_id, childBodyUniqueId=object_id, jointType=JOINT_FIXED)` welds the object to the end-effector. This is not friction-based grasping -- it is a rigid attachment that holds regardless of object size or weight. See [Design Decisions](Design_Decisions) for the rationale.
-
-The function returns the `constraint_id` so the caller can release it during place.
+`execute_pick()` runs a choreographed sequence: open the gripper, move to an approach pose, lower to a contact height (the cube's top minus a 5 mm grasp margin), close the gripper to a cube-aware finger target, attach the object with `p.createConstraint(JOINT_FIXED)` using the **live** end-effector-to-object transform (audit #98), and apply a post-action lift. The constraint ID and held body ID are returned. If contact IK fails, the handler returns `None`, triggering a replan.
 
 ### place
 
-**PDDL:** `place(?o, ?b, ?g, ?q)`  
-**Handler:** `execute_place(robot_id, env, obj_name, place_pos, grasp, config, constraint_id, gui)`
+`execute_place()` moves to an approach pose, lowers to the release height, applies a **15 mm pre-release lift** to free the cube from the finger pads (audit #85), opens the gripper, removes the constraint, runs the drop-verification gate, and applies a post-action lift. On success it calls `registry.update_after_place()`, recomputes shadow blockers, and records the relocation in the belief state.
 
-A 5-step sequence:
+### stack
 
-| Step | Action | Height | IK Source |
-|------|--------|--------|-----------|
-| 1 | Move to approach | `place_z + 0.25 m` | `solve_ik()` |
-| 2 | Lower to contact | Place position + grasp offset | Plan's `config.joint_positions` |
-| 3 | Open gripper | Same | N/A |
-| 4 | Remove constraint | Same | `p.removeConstraint(constraint_id)` |
-| 5 | Retreat upward | `place_z + 0.25 m` | `solve_ik()` |
+`execute_stack()` is like `place` but the contact height is the support object's live AABB top plus the held object's half-height, and the XY target is the support's center. On success the `on` relation is recorded only after `_verify_cube_on()` confirms it physically (audit #40).
 
-After placing:
-- 30 physics settling steps allow the object to stabilize.
-- `env.update_object_positions()` syncs all positions.
-- `belief.occluders_moved[occluder_id] = destination_boxel_id` is recorded.
+### Post-Action Lift and Drop Verification
+
+- **`_apply_post_action_lift()`** raises the end-effector ~0.10 m after pick, place, and stack. It is a workaround for motion-planning fragility and is invisible to the planner (audit #36).
+- **`_release_and_verify_drop()`** is a 4-signal gate (audit #80, up to 3 attempts) confirming a release succeeded: (i) the constraint is gone, (ii) the cube's bottom is within 2 cm of the expected support height, (iii) lateral drift is under 1 mm across 20 settle steps, and (iv) there are zero contacts between the released object and any robot link.
 
 ---
 
-## Replanning Logic
+## Sensing
 
-### BeliefState Updates
+### `sense_shadow_raycasting()`
 
-After each sensing action, the belief state is updated:
+Sensing fires a **7x7 ray grid at 3 Z levels (147 rays total)** from the camera into a shadow volume:
 
-```mermaid
-stateDiagram-v2
-    [*] --> unknown: Initial state
-    unknown --> not_here: clear_but_empty
-    unknown --> found: found_target
-    unknown --> unknown: still_blocked (retry)
-    unknown --> not_here: still_blocked (3x, give up)
-```
+| Z Level | Height |
+|---------|--------|
+| Low | `shadow_z_min + 0.04` m |
+| Mid | `shadow_z_min + 0.33 * height` |
+| High | `shadow_z_min + 0.67 * height` |
 
-| Transition | BeliefState Change | Planner Effect |
-|------------|-------------------|----------------|
-| `found_target` | `shadow_status[s] = "found"` | Plan proceeds to pick the target. |
-| `clear_but_empty` | `shadow_status[s] = "not_here"`, add to `known_empty_shadows` | Next plan skips this shadow. |
-| `still_blocked` (retry) | No change | Same plan retried or replanned. |
-| `still_blocked` (3x) | Treat as empty, add to `known_empty_shadows` | Next plan skips this shadow. |
+The outcome is one of four:
 
-### Max Replans Formula
+| Outcome | Condition | Effect |
+|---------|-----------|--------|
+| `found_target` | Any ray hits the target's body ID | Mark the shadow `'found'`; proceed to retrieve the target. |
+| `still_blocked` | Rays hit an occluder or the robot, none hit the target | Increment a blocked counter; replan. After 3 strikes the shadow is marked empty (audit #21). |
+| `contains_nontarget` | A non-target body is detected in the shadow | Register the discovered body as a new occluder/shadow; mark this shadow empty; replan. |
+| `clear_but_empty` | The shadow is clear but contains nothing | Mark the shadow `'not_here'`; replan. |
 
-```
-max_replans = 4 * len(shadows) + 1
-```
+### `handle_sense_action()`
 
-The multiplier of 4 accounts for: 1 initial plan + up to 3 blocked retries per shadow. The +1 provides a final attempt after all shadows have been processed.
+Dispatches on the outcome: updates `BeliefState`, removes emptied shadows from the registry, registers any newly discovered objects, refreshes object AABBs, and triggers re-boxelization. It returns an `ActionResult` whose `continue_` flag tells the dispatcher whether to keep executing the current plan or break to replan.
+
+### `compute_shadow_blockers()`
+
+Uses a coarser **5x5 ray grid** (25 rays, single Z level) per shadow to determine **all** objects in the camera-to-shadow corridor. The resulting `shadow_occluder_map` feeds `blocks_view_at` facts to the planner. A parent-relationship fallback adds the shadow's creating occluder when no rays hit anything.
+
+---
+
+## Goal Verification
+
+A run is only reported as a success when the physics confirms it -- symbolic belief alone is not trusted (audit S-18, #40):
+
+| Goal | Verifier | Check |
+|------|----------|-------|
+| `holding` | `_verify_holding()` | The grasp constraint exists and binds the target body. |
+| `stack` / `find-and-tray-stack` | `_verify_goal_physics()` | Walks the goal AST: `_verify_cube_on()` (cube bottom matches support top within 5 mm and is within its XY footprint) and `_verify_on_table()`. |
+
+---
+
+## CLI Reference
+
+The argument parser lives in `run_logger.py` (`parse_pipeline_args`).
+
+| Flag | Choices / Type | Default | Description |
+|------|----------------|---------|-------------|
+| `--no-gui` | flag | off | Run headless. |
+| `--no-boxel-viz` | flag | off | Keep the GUI but skip drawing boxel overlays. |
+| `--show-free` | flag | off | Include free-space boxels in the overlay. |
+| `--log-level` | `smart`/`normal`/`quiet`/`verbose` | `smart` | Console verbosity (the log file always captures DEBUG). |
+| `--scene` | `default`/`mixed`/`scalability`/`stack`/`random-pairs` | `default` | Scene preset. |
+| `--goal` | `holding`/`stack`/`find-and-tray-stack` | `holding` | Goal mode. |
+| `--n-occluders` | int | `3` | Occluder count (scalability / random-pairs). |
+| `--n-targets` | int | `4` | Target count (scalability). |
+| `--n-hidden` | int | `0` | Targets guaranteed hidden at spawn (audit #29). |
+| `--n-extra-distractors` | int | `0` | Extra visible distractors in random-pairs. |
+| `--n-objects` | int | `3` | Cube count for the stack scene. |
+| `--stack-height` | int | `2` | Tower height for `--goal stack`. |
+| `--seed` | int | `0` | Random seed for procedural scenes. |
+| `--seed-retry` | flag | off | Allow the placement-retry layer to re-roll an explicit seed deterministically. |
+| `--baseline` | `semantic`/`uniform` | `semantic` | Free-space discretization. |
+| `--uniform-cell-size` | float | `0.05` | Uniform-grid cell edge length (with `--baseline uniform`). |
+| `--min-boxel-size` | float | `None` | Minimum semantic octree leaf size (audit #77); unset uses the auto-cell floor. |
+| `--unit-costs` | flag | off | Override domain action costs with uniform cost 1. |
+| `--max-plan-time` | float | `1800.0` | Per-call PDDLStream time budget in seconds. |
+
+Some flags auto-promote the scene (e.g. `--n-hidden > 0` with `--goal holding` promotes `default` to `scalability`; `--goal stack` promotes to the `stack` scene).
 
 ---
 
 ## Concrete Scenario Walkthrough
 
-The following walkthrough traces a typical run with the default scene (3 occluders, 4 targets).
-
-### Setup
-
-- **Occluders**: `occluder_1` at (0.5, 0.2), `occluder_2` at (0.3, -0.1), `occluder_3` at (0.7, -0.1).
-- **Targets**: 3 visible, 1 hidden behind `occluder_1` in `shadow_001`.
-- **Goal**: Find and retrieve `target_2`.
+A typical `--goal holding` run on the default scene (3 occluders, 4 targets):
 
 ### Perception
 
-- `oracle_detect_objects()` identifies 6 visible objects (3 occluders + 3 visible targets). `target_2` is not visible.
-- `generate_boxels()` produces 6 object boxels + ~6 shadow boxels.
-- Free-space generation yields ~47 cells, merged to ~12 larger regions.
-- `BoxelRegistry` contains ~25 boxels total.
+`oracle_detect_objects()` finds the visible objects; one target is hidden behind an occluder. `generate_boxels()` produces object and shadow boxels; free-space generation and merging yield the free-space cells; the `BoxelRegistry` is assembled.
 
 ### Scenario
 
-- AABB containment check: `target_2`'s position falls within `shadow_001`.
-- `shadow_occluder_map`: `shadow_001` is blocked by `obj_004` (occluder_1).
+The hidden target is selected as the search objective. `compute_shadow_blockers()` finds that `shadow_001` is blocked by `red_object`.
 
 ### Plan #1
 
-The planner produces:
-
-```
-1. move(q_home, q_kin_obj_004_1, obj_004, traj_1)     -- Move to occluder_1
-2. pick(obj_004, obj_004, grasp_0, q_kin_obj_004_1)    -- Pick up occluder_1
-3. move(q_kin_obj_004_1, q_kin_obj_004_3, free_023, traj_2)  -- Move to free space
-4. place(obj_004, free_023, grasp_0, q_kin_obj_004_3)  -- Place occluder_1 in free space
-5. sense(target_2, shadow_001)                         -- Sense the now-clear shadow
-6. move(q_kin_obj_004_3, q_kin_target_2_0, shadow_001, traj_3)  -- Move to target
-7. pick(target_2, shadow_001, grasp_1, q_kin_target_2_0)       -- Pick up target
-```
+The planner produces: move to `red_object`, pick it up, move to a free-space boxel, place it there, sense the now-clear `shadow_001`, move to the target, pick it up.
 
 ### Execution
 
-1. **move**: Robot arm follows trajectory to occluder_1's pick position.
-2. **pick**: Open gripper, approach, lower, close gripper, attach constraint, lift.
-3. **move**: Carry occluder_1 to free-space boxel `free_023`.
-4. **place**: Lower, open gripper, release constraint, retreat. Occluder_1 is now in free space.
-5. **sense**: Arm moves home. Camera raycasts into shadow_001. Rays hit `target_2`. Outcome: `found_target`.
-6. **move**: Robot navigates to target_2's pick position.
-7. **pick**: Grasp target_2.
+The move/pick/place actions relocate the occluder. The `sense` action moves the arm clear, fires the 147-ray grid, and -- if a ray hits the target -- returns `found_target`. The remaining move/pick actions retrieve the target. `_verify_holding()` confirms success.
 
-**Result: Success** -- target found and retrieved in a single plan.
+### Alternative: Target Not in the First Shadow
 
-### Alternative: Target Not in First Shadow
-
-If `target_2` were behind `occluder_3` instead:
-
-- Plan #1 moves `occluder_1`, senses `shadow_001` -- finds nothing (`clear_but_empty`).
-- Belief update: `known_empty_shadows = {"shadow_001"}`.
-- Plan #2 receives the updated belief. It plans to move `occluder_3`, sense `shadow_003`.
-- Sensing finds `target_2`. Plan #2 completes with a pick action.
-
-**Result: Success** -- target found in 2 replan cycles.
+If sensing returns `clear_but_empty`, the belief state marks `shadow_001` known-empty, the registry is re-boxelized, and Plan #2 is generated -- it moves a different occluder and senses a different shadow. Each replan searches strictly fewer shadows, converging in at most N cycles.
 
 ---
 
-## Logging
+## Logging and Reporting
 
-`RunLogger` (from `run_logger.py`) provides comprehensive logging throughout the pipeline:
+`run_logger.py` provides:
 
-- **Stdout tee**: All print output is captured to both console and a timestamped log file.
-- **Python logging**: File handler at DEBUG level, console handler at the selected verbosity.
-- **Artefacts**: `boxel_data.json` and `problem_debug.pddl` are copied into the run directory.
+- **`RunLogger`** -- tees stdout to both the console and a timestamped log file (`logs/run_<timestamp>/run_<timestamp>.log`), with a DEBUG-level file handler and a console handler at the selected verbosity. For `--log-level smart`, the console stream is wrapped in `SmartConsoleFilter` (`smart_filter.py`), which collapses PyBullet/PDDLStream boilerplate into a readable narrative while passing through anything unrecognized.
+- **`report_run_outcome()`** -- classifies the run (success, `planner_failed`, `drop_failed`, `physics_mismatch`, `replan_limit`, ...), prints planning-time statistics, and writes **`timing_summary.json`** -- the metrics artefact consumed by the [Evaluation Framework](Evaluation_Framework). It records the run config, success flag, plan count, sense-action count, per-call planning times, boxel counts and volumes per replan, and init-state fact counts.
 
-Each run creates `logs/run_<timestamp>/` containing:
-- `run_<timestamp>.log` -- full output.
-- `boxel_data.json` -- scene snapshot.
-- `problem_initial.pddl` -- PDDL problem export.
+Each run directory contains the full log, `boxel_data.json`, the exported PDDL problem, and `timing_summary.json`.
 
 ---
 
@@ -307,7 +225,8 @@ Each run creates `logs/run_<timestamp>/` containing:
 - [Robot Control and Streams](Robot_Control_and_Streams) -- The IK, motion planning, and actuation functions called during execution.
 - [Scene Environment](Scene_Environment) -- The PyBullet environment that execution operates within.
 - [PDDL Domain Reference](PDDL_Domain_Reference) -- The PDDL actions that map to these execution handlers.
-- [Design Decisions](Design_Decisions) -- Why actions contain hidden sub-actions (**#3 / #7 / #8**, legacy #93), why constraint-based grasping is used.
+- [Evaluation Framework](Evaluation_Framework) -- How `timing_summary.json` is aggregated across runs.
+- [Design Decisions](Design_Decisions) -- Why actions contain hidden sub-actions and use constraint-based grasping.
 
 ---
 

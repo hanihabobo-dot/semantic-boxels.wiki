@@ -4,7 +4,7 @@
 
 ## Overview
 
-This page is the formal reference for the PDDL domain (`pddl/domain_pddlstream.pddl`) and stream definitions (`pddl/stream.pddl`) that drive the Semantic Boxels planner. The domain models the robot's capabilities -- sensing, moving, picking, and placing -- using derived predicates for automatic visibility reasoning and Know-If fluents for partial observability. The streams bridge symbolic planning with geometric computation.
+This page is the formal reference for the PDDL domain (`pddl/domain_pddlstream.pddl`) and stream definitions (`pddl/stream.pddl`) that drive the Semantic Boxels planner. The domain models the robot's capabilities -- sensing, moving, picking, placing, and stacking -- using derived predicates for automatic visibility reasoning, Know-If fluents for partial observability, and action costs to bias the search.
 
 ---
 
@@ -12,18 +12,21 @@ This page is the formal reference for the PDDL domain (`pddl/domain_pddlstream.p
 
 ```
 (define (domain boxel-tamp)
-  (:requirements :strips :equality :derived-predicates)
+  (:requirements :strips :equality :derived-predicates
+                 :conditional-effects :action-costs)
   ...
 )
 ```
 
 | Requirement | Purpose |
 |-------------|---------|
-| `:strips` | Standard PDDL action semantics (preconditions and effects). |
-| `:equality` | Allows `(= ?x ?y)` tests in preconditions. |
-| `:derived-predicates` | Enables computed predicates (`blocks_view`, `view_blocked`, `view_clear`) that are automatically re-evaluated when the state changes. |
+| `:strips` | Standard PDDL action semantics. |
+| `:equality` | Allows `(= ?x ?y)` tests. |
+| `:derived-predicates` | Enables computed predicates (`blocks_view`, `view_blocked`, `view_clear`). |
+| `:conditional-effects` | Used by `pick`'s `(when ...)` clause to un-stack objects. |
+| `:action-costs` | Enables the `(total-cost)` function and per-action cost increments. |
 
-The domain is **untyped** -- object types are encoded as predicates (`(Boxel ?x)`, `(Obj ?x)`, etc.) rather than PDDL types. This is a PDDLStream convention that simplifies stream integration.
+The domain is **untyped** -- object types are encoded as predicates (`(Boxel ?x)`, `(Obj ?x)`, etc.) rather than PDDL types, a PDDLStream convention that simplifies stream integration.
 
 ---
 
@@ -33,8 +36,8 @@ The domain is **untyped** -- object types are encoded as predicates (`(Boxel ?x)
 
 | Predicate | Arity | Explanation |
 |-----------|-------|-------------|
-| `(Boxel ?x)` | 1 | `?x` is a boxel (object, shadow, or free-space region). |
-| `(Obj ?x)` | 1 | `?x` is a manipulable object (occluder or target). |
+| `(Boxel ?x)` | 1 | `?x` is a boxel. |
+| `(Obj ?x)` | 1 | `?x` is a manipulable object. |
 | `(Config ?x)` | 1 | `?x` is a robot joint configuration. |
 | `(Trajectory ?x)` | 1 | `?x` is a collision-free trajectory. |
 | `(Grasp ?x)` | 1 | `?x` is a grasp pose. |
@@ -43,118 +46,106 @@ The domain is **untyped** -- object types are encoded as predicates (`(Boxel ?x)
 
 | Predicate | Arity | Explanation |
 |-----------|-------|-------------|
-| `(is_shadow ?b)` | 1 | `?b` is a shadow region (not directly visible from camera). |
+| `(is_shadow ?b)` | 1 | `?b` is a shadow region. |
 | `(is_object ?b)` | 1 | `?b` is a physical object's bounding box. |
-| `(is_free_space ?b)` | 1 | `?b` is known empty space (valid placement destination). |
+| `(is_free_space ?b)` | 1 | `?b` is known empty space. Removed from `?b` by `place`. |
+| `(on_surface ?b)` | 1 | `?b` rests on a support surface -- a `place` precondition. |
+| `(is_tray ?o)` | 1 | `?o` is the tray entity (audit #49). Emitted into init; not referenced by an action precondition. |
+| `(boxel_fits ?o ?b)` | 2 | Object `?o` fits inside boxel `?b`. **Precomputed in init** (see below). |
+| `(blocks_view_at ?obj ?b ?region)` | 3 | Geometric fact: when `?obj` is at `?b`, it blocks the camera's view to shadow `?region`. |
 
-### Visibility Predicates
+### Visibility Predicates (Derived)
 
-| Predicate | Arity | Kind | Explanation |
-|-----------|-------|------|-------------|
-| `(blocks_view_at ?obj ?b ?region)` | 3 | Static | Geometric fact: when object `?obj` is at position `?b`, it blocks the camera's view to shadow `?region`. Set in the init state from `shadow_occluder_map`. |
-| `(blocks_view ?obj ?region)` | 2 | Derived | True when `?obj` is currently at a position that blocks view to `?region`. |
-| `(view_blocked ?region)` | 1 | Derived | True when any object blocks view to `?region`. |
-| `(view_clear ?region)` | 1 | Derived | True when `?region` is a shadow with no blocking objects. |
+| Predicate | Arity | Explanation |
+|-----------|-------|-------------|
+| `(blocks_view ?obj ?region)` | 2 | `?obj` is currently at a position blocking view to `?region`. |
+| `(view_blocked ?region)` | 1 | Some object blocks view to `?region`. |
+| `(view_clear ?region)` | 1 | `?region` is a shadow with no blocking objects. |
 
 ### World State Predicates (Fluent)
 
 | Predicate | Arity | Explanation |
 |-----------|-------|-------------|
-| `(obj_at_boxel ?o ?b)` | 2 | Object `?o` is physically at boxel `?b`. Modified by pick/place effects. |
-| `(obj_at_boxel_KIF ?o ?b)` | 2 | We KNOW whether `?o` is at `?b` (Know-If fluent). Modified by sense effects. |
-| `(at_config ?q)` | 1 | The robot is at configuration `?q`. Modified by move effects. |
-| `(handempty)` | 0 | The robot's gripper is empty. Modified by pick/place effects. |
-| `(holding ?o)` | 1 | The robot is holding object `?o`. Modified by pick/place effects. |
-| `(obj_pose_known ?o)` | 1 | The pose of object `?o` is known (sensing succeeded). This is the goal predicate. |
-| `(boxel_fits ?o ?b)` | 2 | **Static in init:** true iff free-space boxel `?b` has axis-aligned extents ≥ object boxel `?o` on all axes. Emitted only for valid `(object, free_space)` pairs in `PDDLStreamPlanner._build_init()` via `BoxelStreams.test_boxel_fits()`. **Not** stream-certified (avoids PDDLStream adaptive repeatedly re-testing pairs). |
+| `(obj_at_boxel ?o ?b)` | 2 | Object `?o` is physically at boxel `?b`. |
+| `(obj_at_boxel_KIF ?o ?b)` | 2 | We KNOW whether `?o` is at `?b` (Know-If fluent). |
+| `(at_config ?q)` | 1 | The robot is at configuration `?q`. |
+| `(handempty)` | 0 | The gripper is empty. |
+| `(holding ?o)` | 1 | The robot is holding `?o`. |
+| `(obj_pose_known ?o)` | 1 | The pose of `?o` is known -- the search goal predicate. |
+| `(on ?o1 ?o2)` | 2 | `?o1` is stacked on `?o2`. |
+| `(on_table ?o)` | 1 | `?o` rests directly on the table. |
+| `(clear ?o)` | 1 | Nothing is stacked on `?o`. |
 
 ### Stream-Certified Predicates
 
-| Predicate | Arity | Explanation |
-|-----------|-------|-------------|
-| `(valid_grasp ?o ?g)` | 2 | Grasp `?g` is valid for object `?o`. Certified by `sample-grasp`. |
-| `(motion ?q1 ?q2 ?t)` | 3 | Trajectory `?t` connects configs `?q1` and `?q2`. Certified by `plan-motion`. |
-| `(kin_solution ?o ?b ?g ?q)` | 4 | Config `?q` places the end-effector at boxel `?b` for object `?o` with grasp `?g`. Certified by `compute-kin`. |
-| `(config_for_boxel ?q ?b)` | 2 | Config `?q` targets boxel `?b`. Certified by `compute-kin`. |
+| Predicate | Arity | Certified By |
+|-----------|-------|--------------|
+| `(valid_grasp ?o ?g)` | 2 | `sample-grasp` |
+| `(motion ?q1 ?q2 ?t)` | 3 | `plan-motion` |
+| `(kin_solution ?o ?b ?g ?q)` | 4 | `compute-kin` |
+| `(config_for_boxel ?q ?b)` | 2 | `compute-kin`, `compute-stack-kin` |
+| `(stack_kin ?o ?on_obj ?g ?q)` | 4 | `compute-stack-kin` |
+
+### Function
+
+`(total-cost)` -- the numeric objective minimized by the planner, incremented by each action.
 
 ---
 
 ## Derived Predicates
 
-The visibility chain uses stratified negation to automatically compute which shadows are observable:
+The visibility chain automatically computes which shadows are observable from `obj_at_boxel` positions:
 
 ```mermaid
 flowchart LR
-    A["obj_at_boxel(obj, b)"] --> B["blocks_view_at(obj, b, region)"]
-    B --> C["blocks_view(obj, region)"]
-    C --> D["view_blocked(region)"]
-    D --> E["NOT view_blocked(region)"]
-    E --> F["view_clear(region)"]
+    A["obj_at_boxel(obj, b)"] --> B["blocks_view(obj, region)"]
+    B --> C["view_blocked(region)"]
+    C --> D["NOT view_blocked"]
+    D --> E["view_clear(region)"]
 ```
 
-### `blocks_view` (Derived)
-
-```
+```pddl
 (:derived (blocks_view ?obj ?region)
-  (exists (?b)
-    (and (obj_at_boxel ?obj ?b)
-         (blocks_view_at ?obj ?b ?region))))
-```
+  (exists (?b) (and (obj_at_boxel ?obj ?b)
+                    (blocks_view_at ?obj ?b ?region))))
 
-True when object `?obj` is currently at some position `?b` that geometrically blocks the camera's view to `?region`. This is the dynamic version of the static `blocks_view_at` -- it re-evaluates whenever `obj_at_boxel` changes.
-
-### `view_blocked` (Derived)
-
-```
 (:derived (view_blocked ?region)
-  (exists (?obj)
-    (blocks_view ?obj ?region)))
-```
+  (exists (?obj) (blocks_view ?obj ?region)))
 
-True when ANY object currently blocks the view to `?region`.
-
-### `view_clear` (Derived)
-
-```
 (:derived (view_clear ?region)
-  (and (Boxel ?region)
-       (is_shadow ?region)
+  (and (Boxel ?region) (is_shadow ?region)
        (not (view_blocked ?region))))
 ```
 
-True when `?region` is a shadow with NO blocking objects. This is the precondition for the `sense` action.
-
-**Key insight:** When the planner generates a pick-and-place plan to relocate an occluder, the occluder's `obj_at_boxel` changes from its original position to the free-space destination. The derived predicates automatically re-evaluate: `blocks_view` becomes false for the original position, `view_blocked` becomes false, and `view_clear` becomes true. No explicit visibility bookkeeping is needed in the action effects.
+**Key insight:** when a pick-and-place plan relocates an occluder, the occluder's `obj_at_boxel` changes. The derived predicates re-evaluate automatically: `blocks_view` becomes false, `view_blocked` becomes false, `view_clear` becomes true, and `sense` becomes applicable -- with no explicit visibility bookkeeping in the action effects.
 
 ---
 
 ## Actions
 
+Every action increments `(total-cost)`. Costs are `1` for `sense`, `move`, `pick`, `place`, and `2` for `stack` -- the higher stack cost biases the planner toward placing on the table rather than stacking as a workaround. The `--unit-costs` flag overrides all costs with `1`.
+
 ### sense
 
-Observe a shadow region to check for the target object.
+Observe a shadow region to check for the target.
 
 | Component | Value |
 |-----------|-------|
-| **Parameters** | `?o` (target object), `?region` (shadow boxel) |
-| **Preconditions** | `(Obj ?o)`, `(Boxel ?region)`, `(view_clear ?region)`, `(not (obj_at_boxel_KIF ?o ?region))` |
-| **Effects** | `(obj_at_boxel_KIF ?o ?region)`, `(obj_at_boxel ?o ?region)` [optimistic], `(obj_pose_known ?o)` |
+| **Parameters** | `?o` (target), `?region` (shadow boxel) |
+| **Preconditions** | `(Obj ?o)`, `(Boxel ?region)`, `(view_clear ?region)`, `(boxel_fits ?o ?region)`, `(not (obj_at_boxel_KIF ?o ?region))` |
+| **Effects** | `(obj_at_boxel_KIF ?o ?region)`, `(obj_at_boxel ?o ?region)` [optimistic], `(obj_pose_known ?o)`, cost +1 |
 
-The sense action is **optimistic**: it assumes the target will be found. When execution reveals otherwise, the execution loop triggers replanning. See [Design Decisions](Design_Decisions) for the justification.
-
-The precondition `(not (obj_at_boxel_KIF ?o ?region))` ensures the planner only senses shadows where the target's presence is unknown.
+`sense` is **optimistic** -- it assumes the target will be found. The `(boxel_fits ?o ?region)` precondition (audit #62) prunes shadows too small to physically contain the target. When execution reveals the target is absent, the loop replans -- see [Design Decisions](Design_Decisions).
 
 ### move
 
-Move the robot arm from one configuration to another along a trajectory.
+Move the arm from one configuration to another along a trajectory.
 
 | Component | Value |
 |-----------|-------|
-| **Parameters** | `?q1` (start config), `?q2` (goal config), `?b` (destination boxel), `?t` (trajectory) |
+| **Parameters** | `?q1` (start), `?q2` (goal), `?b` (destination boxel), `?t` (trajectory) |
 | **Preconditions** | `(Config ?q1)`, `(Config ?q2)`, `(Boxel ?b)`, `(Trajectory ?t)`, `(at_config ?q1)`, `(config_for_boxel ?q2 ?b)`, `(motion ?q1 ?q2 ?t)` |
-| **Effects** | `(at_config ?q2)`, `(not (at_config ?q1))` |
-
-The `?b` parameter links the move to the destination boxel. The `(config_for_boxel ?q2 ?b)` precondition ensures the goal configuration was computed for that specific boxel.
+| **Effects** | `(at_config ?q2)`, `(not (at_config ?q1))`, cost +1 |
 
 ### pick
 
@@ -163,12 +154,10 @@ Pick up an object from a boxel.
 | Component | Value |
 |-----------|-------|
 | **Parameters** | `?o` (object), `?b` (boxel), `?g` (grasp), `?q` (config) |
-| **Preconditions** | `(Obj ?o)`, `(Boxel ?b)`, `(Grasp ?g)`, `(Config ?q)`, `(handempty)`, `(at_config ?q)`, `(obj_at_boxel_KIF ?o ?b)`, `(obj_at_boxel ?o ?b)`, `(kin_solution ?o ?b ?g ?q)` |
-| **Effects** | `(holding ?o)`, `(not (handempty))`, `(not (obj_at_boxel ?o ?b))` |
+| **Preconditions** | `(Obj ?o)`, `(Boxel ?b)`, `(Grasp ?g)`, `(Config ?q)`, `(handempty)`, `(at_config ?q)`, `(clear ?o)`, `(obj_at_boxel_KIF ?o ?b)`, `(obj_at_boxel ?o ?b)`, `(kin_solution ?o ?b ?g ?q)` |
+| **Effects** | `(holding ?o)`, `(not (handempty))`, `(not (obj_at_boxel ?o ?b))`, `(not (on_table ?o))`, plus a conditional `(when (on ?o ?x) (and (not (on ?o ?x)) (clear ?x)))` to un-stack, cost +1 |
 
-Both `obj_at_boxel_KIF` and `obj_at_boxel` are required: the robot must KNOW the object is there AND the object must actually BE there. This prevents the planner from generating pick actions for objects at unknown locations.
-
-**Accepted simplification:** pick does not update `at_config`. The robot physically moves to approach/contact/lift positions during execution, but the PDDL state still shows `(at_config ?q)`. This drift is compensated by the replanning loop, which re-initializes `at_config` from the robot's actual joints before each new plan. See audit entry #62.
+The `(clear ?o)` precondition (audit #39) blocks picking an object with something stacked on it. Both `obj_at_boxel_KIF` and `obj_at_boxel` are required: the robot must KNOW the object is there AND it must actually BE there.
 
 ### place
 
@@ -177,70 +166,87 @@ Place a held object in a free-space boxel.
 | Component | Value |
 |-----------|-------|
 | **Parameters** | `?o` (object), `?b` (destination boxel), `?g` (grasp), `?q` (config) |
-| **Preconditions** | `(Obj ?o)`, `(Boxel ?b)`, `(Grasp ?g)`, `(Config ?q)`, `(holding ?o)`, `(at_config ?q)`, `(is_free_space ?b)`, `(boxel_fits ?o ?b)`, `(kin_solution ?o ?b ?g ?q)` |
-| **Effects** | `(handempty)`, `(obj_at_boxel ?o ?b)`, `(obj_at_boxel_KIF ?o ?b)`, `(not (holding ?o))` |
+| **Preconditions** | `(Obj ?o)`, `(Boxel ?b)`, `(Grasp ?g)`, `(Config ?q)`, `(holding ?o)`, `(at_config ?q)`, `(is_free_space ?b)`, `(on_surface ?b)`, `(boxel_fits ?o ?b)`, `(kin_solution ?o ?b ?g ?q)` |
+| **Effects** | `(handempty)`, `(obj_at_boxel ?o ?b)`, `(obj_at_boxel_KIF ?o ?b)`, `(on_table ?o)`, `(not (holding ?o))`, `(not (is_free_space ?b))`, cost +1 |
 
-The `(is_free_space ?b)` and `(boxel_fits ?o ?b)` preconditions ensure placement only into empty regions large enough for the object (audit #102). After placement, the object's position is updated, which causes the derived visibility predicates to re-evaluate.
+`(is_free_space ?b)`, `(on_surface ?b)`, and `(boxel_fits ?o ?b)` ensure placement only into table-resting empty regions large enough for the object.
+
+### stack
+
+Stack a held object on top of another object.
+
+| Component | Value |
+|-----------|-------|
+| **Parameters** | `?o` (held object), `?on_obj` (support object), `?g` (grasp), `?q` (config) |
+| **Preconditions** | `(Obj ?o)`, `(Obj ?on_obj)`, `(Grasp ?g)`, `(Config ?q)`, `(holding ?o)`, `(at_config ?q)`, `(clear ?on_obj)`, `(stack_kin ?o ?on_obj ?g ?q)` |
+| **Effects** | `(handempty)`, `(on ?o ?on_obj)`, `(clear ?o)`, `(obj_at_boxel ?o ?o)`, `(obj_at_boxel_KIF ?o ?o)`, `(not (holding ?o))`, `(not (clear ?on_obj))`, cost +2 |
+
+`stack` is used by the `stack` and `find-and-tray-stack` goals. Its `compute-stack-kin` IK stream resolves the contact pose from the support object's geometry rather than a boxel.
 
 ---
 
 ## Streams
 
-**File:** `pddl/stream.pddl`
-
-Only these three streams are declared. **`boxel_fits`** is **not** produced by a test stream: valid `(boxel_fits ?o ?b)` facts are added in **`_build_init()`** so adaptive search does not re-run a geometric test on every skeleton (see [Known Issues and Roadmap](Known_Issues_and_Roadmap) — recently addressed #102).
+**File:** `pddl/stream.pddl`. Four streams are declared.
 
 ### sample-grasp
 
 | Field | Value |
 |-------|-------|
-| **Inputs** | `?o` (object) |
+| **Inputs** | `?o` |
 | **Domain** | `(Obj ?o)` |
-| **Outputs** | `?g` (grasp) |
+| **Outputs** | `?g` |
 | **Certified** | `(Grasp ?g)`, `(valid_grasp ?o ?g)` |
-| **Python** | `BoxelStreams.sample_grasp()` |
 
 ### plan-motion
 
 | Field | Value |
 |-------|-------|
-| **Inputs** | `?q1`, `?q2` (configs) |
+| **Inputs** | `?q1`, `?q2` |
 | **Domain** | `(Config ?q1)`, `(Config ?q2)` |
-| **Outputs** | `?t` (trajectory) |
+| **Outputs** | `?t` |
 | **Certified** | `(Trajectory ?t)`, `(motion ?q1 ?q2 ?t)` |
-| **Python** | `BoxelStreams.plan_motion()` |
 
 ### compute-kin
 
 | Field | Value |
 |-------|-------|
-| **Inputs** | `?o` (object), `?b` (boxel), `?g` (grasp) |
+| **Inputs** | `?o`, `?b`, `?g` |
 | **Domain** | `(Obj ?o)`, `(Boxel ?b)`, `(valid_grasp ?o ?g)` |
-| **Outputs** | `?q` (config) |
+| **Outputs** | `?q` |
 | **Certified** | `(Config ?q)`, `(kin_solution ?o ?b ?g ?q)`, `(config_for_boxel ?q ?b)` |
-| **Python** | `BoxelStreams.compute_kin_solution()` |
+
+### compute-stack-kin
+
+| Field | Value |
+|-------|-------|
+| **Inputs** | `?o`, `?on_obj`, `?g` |
+| **Domain** | `(Obj ?o)`, `(Obj ?on_obj)`, `(valid_grasp ?o ?g)` |
+| **Outputs** | `?q` |
+| **Certified** | `(Config ?q)`, `(stack_kin ?o ?on_obj ?g ?q)`, `(config_for_boxel ?q ?on_obj)` |
+
+> **`boxel_fits` is not a stream.** Valid `(boxel_fits ?o ?b)` facts are precomputed in `PDDLStreamPlanner._build_init()` (via `test_boxel_fits()` and `test_target_can_hide_in_shadow()`). An earlier test-stream version was abandoned because PDDLStream's adaptive search re-evaluated it combinatorially. See [Planning System](Planning_System).
 
 ---
 
 ## PDDL / Python Alignment
 
-The following table cross-references each PDDL action with its Python execution handler, noting any mismatches.
-
 | ID | PDDL Action | Python Handler | Status | Notes |
-|----|-------------|---------------|--------|-------|
-| PF-1 | `sense(?o, ?region)` | Sense handler in `test_full_pipeline.py` | **Mismatch (accepted)** | PDDL is optimistic (assumes found). Python is tri-state (found / empty / blocked) with reactive replanning. See #61. |
-| PF-2 | `pick(?o, ?b, ?g, ?q)` | `execute_pick()` in `test_full_pipeline.py` | **Mismatch (documented)** | Python executes a 6-step sequence (open, approach, contact, close, attach, lift) with 3 hidden IK solves. PDDL models as instantaneous. Does not update `at_config`. |
-| PF-3 | `place(?o, ?b, ?g, ?q)` | `execute_place()` in `test_full_pipeline.py` | **Mismatch (documented)** | Same pattern as PF-2: Python executes approach, lower, open, detach, retreat with 3 hidden IK solves and 30 settling steps. |
-| PF-4 | `move(?q1, ?q2, ?b, ?t)` | Move handler in `test_full_pipeline.py` | **Consistent** | Python iterates through trajectory waypoints as planned. |
-| PF-5 | `compute-kin` stream | `BoxelStreams.compute_kin_solution()` | **Hidden side-channel** | `ignored_body_ids` is stored in the Python `RobotConfig` object but invisible in the PDDL declaration. `plan_motion()` reads it for collision exclusion. Architecturally sound for PDDLStream but invisible to formal analysis. |
+|----|-------------|----------------|--------|-------|
+| PF-1 | `sense` | `handle_sense_action()` | Mismatch (accepted) | PDDL is optimistic (assumes found). Python is tri/quad-state (`found` / `clear_but_empty` / `still_blocked` / `contains_nontarget`) with reactive replanning. |
+| PF-2 | `pick` | `execute_pick()` | Mismatch (documented) | Python runs a multi-step sequence (open, approach, contact, close, attach, lift) with hidden IK solves. |
+| PF-3 | `place` | `execute_place()` | Mismatch (documented) | Python runs approach, lower, pre-release lift, open, detach, drop-verify, post-action lift. |
+| PF-4 | `move` | move handler | Consistent | Python replays trajectory waypoints; may re-plan at runtime if the actual config drifted. |
+| PF-5 | `compute-kin` / `compute-stack-kin` | `compute_kin_solution()` / `compute_stack_kin_solution()` | Hidden side-channel | `ignored_body_ids` / `held_body_ids` ride on the `RobotConfig` object, invisible to the PDDL declaration but read by `plan_motion()`. |
+| PF-6 | `stack` | `execute_stack()` | Mismatch (documented) | Same hidden-sub-action pattern as `place`; success is gated on a physics check before the `on` relation is trusted. |
 
 ---
 
 **See Also:**
 - [Planning System](Planning_System) -- How the domain and streams are loaded and used during problem construction.
-- [Robot Control and Streams](Robot_Control_and_Streams) -- The Python implementations of the three streams.
-- [Execution Pipeline](Execution_Pipeline) -- The Python action handlers that execute PDDL actions.
-- [Design Decisions](Design_Decisions) -- Rationale for optimistic sensing, hidden sub-actions, and other deviations.
+- [Robot Control and Streams](Robot_Control_and_Streams) -- The Python implementations of the four streams.
+- [Execution Pipeline](Execution_Pipeline) -- The Python action handlers that execute these PDDL actions.
+- [Design Decisions](Design_Decisions) -- Rationale for optimistic sensing, hidden sub-actions, action costs, and other deviations.
 
 ---
 

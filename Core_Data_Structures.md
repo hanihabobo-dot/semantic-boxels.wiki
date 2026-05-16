@@ -4,7 +4,9 @@
 
 ## Overview
 
-This page documents all data structures used throughout the Semantic Boxels system. These types are defined across four modules and serve as the shared vocabulary between perception, spatial reasoning, planning, and execution. The structures fall into four categories: scene representation types, boxel types, planning types, and belief types.
+This page documents all data structures used throughout the Semantic Boxels system. These types are defined across four modules and serve as the shared vocabulary between perception, spatial reasoning, planning, and execution. The structures fall into four categories: scene representation types, the boxel types, planning types, and the belief type.
+
+> **Note on the removed `Boxel` class.** A standalone `Boxel` dataclass formerly lived in `boxel_types.py`. Audit **#35** (2026-04-17) removed it: the codebase now uses **`boxel_data.BoxelData` as the single boxel representation everywhere** -- including the stateless geometry producers (`ShadowCalculator`, `FreeSpaceGenerator`, `CellMerger`, `UniformGridGenerator`). Perception output is a `List[BoxelData]`, not a list of `Boxel`.
 
 ---
 
@@ -12,17 +14,18 @@ This page documents all data structures used throughout the Semantic Boxels syst
 
 ### ObjectInfo (`boxel_types.py`)
 
-`ObjectInfo` stores metadata about a single object in the PyBullet scene. It is populated during object detection and consumed by the boxel generation pipeline.
+`ObjectInfo` stores metadata about a single object in the PyBullet scene. It is a `@dataclass`, populated during scene setup and consumed by the boxel generation pipeline.
 
 | Attribute | Type | Explanation |
 |-----------|------|-------------|
 | `object_id` | `int` | PyBullet body ID. Used for raycasting, collision queries, and constraint creation. |
-| `name` | `str` | Human-readable name (e.g., `"occluder_1"`, `"target_3"`). Used as the key in all dictionaries and PDDL facts. |
-| `position` | `np.ndarray` | World-frame position `[x, y, z]` from `p.getBasePositionAndOrientation()`. |
-| `orientation` | `np.ndarray` | Quaternion `[x, y, z, w]` from PyBullet. |
-| `size` | `np.ndarray` | Full dimensions `[width, height, depth]` of the object's collision shape. |
-| `is_visible` | `bool` | Whether the object is visible from the camera (determined by `oracle_detect_objects()`). |
-| `is_occluder` | `bool` | Whether this object casts shadows. Set to `True` during boxel generation when the object produces at least one shadow boxel. |
+| `name` | `str` | Human-readable name (e.g., `"red_object"`, `"blue_target"`). Used as the key in all dictionaries and PDDL facts. |
+| `position` | `np.ndarray` | World-frame position `[x, y, z]`. |
+| `orientation` | `np.ndarray` | Quaternion `[x, y, z, w]`. |
+| `size` | `np.ndarray` | Full dimensions `[width, height, depth]`. |
+| `is_visible` | `bool` | Whether the object is visible from the camera (set by `oracle_detect_objects()`). |
+| `is_occluder` | `bool` | Whether this object casts shadows. |
+| `is_tray` | `bool` | Whether this is a fixed-base tray support surface (not pickable). Default `False`; added by audit #49. |
 
 ---
 
@@ -30,182 +33,160 @@ This page documents all data structures used throughout the Semantic Boxels syst
 
 An enum defining the supported collision shape types for scene objects.
 
-| Value | Description |
-|-------|-------------|
-| `BOX` | Rectangular cuboid. Used for the default scene's occluders and targets. |
-| `CYLINDER` | Upright cylinder. Used in the mixed-shapes scene preset. |
-| `SPHERE` | Sphere. Used in the mixed-shapes scene preset. |
+| Value | String | Description |
+|-------|--------|-------------|
+| `BOX` | `"box"` | Rectangular cuboid. Used by all current scene presets. |
+| `CYLINDER` | `"cylinder"` | Upright cylinder. Used in the mixed-shapes scene preset. |
+| `SPHERE` | `"sphere"` | Sphere. Used in the mixed-shapes scene preset. |
 
 ---
 
 ### ObjectSpec (`boxel_env.py`)
 
-A dataclass specifying the physical properties of a single scene object. Used by `SceneConfig` to parameterize object creation.
+A `@dataclass` specifying the physical properties of a single scene object. Used by `SceneConfig` to parameterize object creation.
 
-| Attribute | Type | Explanation |
-|-----------|------|-------------|
-| `shape` | `ObjectShape` | Collision shape type (BOX, CYLINDER, or SPHERE). |
-| `size` | `Tuple[float, ...]` | Dimensions: `(half_x, half_y, half_z)` for BOX, `(radius, height)` for CYLINDER, `(radius,)` for SPHERE. |
-| `color` | `Tuple[float, float, float, float]` | RGBA color for visual rendering (e.g., `(0.8, 0.2, 0.2, 1.0)` for red). |
-| `mass` | `float` | Mass in kg. Default `1.0`. |
-| `lateral_friction` | `float` | Friction coefficient. Default `0.5`. |
+| Attribute | Type | Default | Explanation |
+|-----------|------|---------|-------------|
+| `shape` | `ObjectShape` | required | Collision shape type. |
+| `size` | `List[float]` | required | BOX: `[half_x, half_y, half_z]`; CYLINDER: `[radius, half_height]`; SPHERE: `[radius]`. |
+| `color` | `List[float]` | `[0.5, 0.5, 0.5, 1.0]` | RGBA color. |
+| `mass` | `float` | `0.5` | Mass in kg. |
+| `lateral_friction` | `float` | `1.0` | PyBullet friction coefficient. |
+| `name` | `Optional[str]` | `None` | Color-based name override (e.g., `"red_object"`). |
 
 **Properties:**
 
 | Property | Returns | Explanation |
 |----------|---------|-------------|
-| `aabb_half_extents` | `np.ndarray` | Half-extents of the axis-aligned bounding box, regardless of shape type. |
-| `full_extents` | `np.ndarray` | Full AABB dimensions (2 * half-extents). |
-| `max_horizontal_width` | `float` | Maximum width in the XY plane. Relevant for gripper capacity checks. |
+| `aabb_half_extents` | `np.ndarray` | Shape-aware half-extents of the axis-aligned bounding box. |
+| `full_extents` | `np.ndarray` | Full AABB dimensions (`2 * aabb_half_extents`). |
+| `max_horizontal_width` | `float` | Largest horizontal dimension. Relevant for the 0.08 m Panda gripper capacity. |
 
 ---
 
 ### SceneConfig (`boxel_env.py`)
 
-A dataclass defining a complete scene configuration: which objects to create, where to place them, and optional randomization.
+A `@dataclass` defining a complete scene: which objects to create, where to place them, and randomization controls.
 
-| Attribute | Type | Explanation |
-|-----------|------|-------------|
-| `occluders` | `List[ObjectSpec]` | Specifications for occluder objects. |
-| `targets` | `List[ObjectSpec]` | Specifications for target objects. |
-| `occluder_positions` | `Optional[List[Tuple]]` | Fixed XY positions for occluders. If `None`, positions are randomly generated. |
-| `target_positions` | `Optional[List[Tuple]]` | Fixed XY positions for targets. If `None`, positions are randomly generated. |
-| `seed` | `Optional[int]` | Random seed for reproducible random placement. |
+| Attribute | Type | Default | Explanation |
+|-----------|------|---------|-------------|
+| `occluders` | `List[ObjectSpec]` | required | Specifications for occluder objects. |
+| `targets` | `List[ObjectSpec]` | required | Specifications for target objects. |
+| `occluder_positions` | `Optional[List[List[float]]]` | `None` | Fixed XY positions for occluders. `None` = random placement. |
+| `target_positions` | `Optional[List[List[float]]]` | `None` | Fixed XY positions for targets. `None` = random placement. |
+| `seed` | `Optional[int]` | `None` | Random seed for reproducible random placement. |
+| `constrain_to_reach` | `bool` | `False` | Restrict random XY to the robot's reach envelope. |
+| `n_hidden_targets` | `int` | `0` | Number of targets placed inside occluder footprints to guarantee hiddenness. |
+| `enable_tray` | `bool` | `False` | Spawn a fixed-base tray as a non-pickable support surface (audit #49). |
 
-**Preset factories:**
-
-| Function | Description |
-|----------|-------------|
-| `default_scene()` | The original hardcoded scene: 3 occluder cubes (0.15 m) and 4 target cubes (0.08 m) at fixed positions. |
-| `mixed_shapes_scene()` | Demonstration scene with cylinders, boxes, and spheres of varying sizes. |
-| `scalability_scene(n_occluders, n_targets, seed)` | Randomly generated scene for evaluation. Uses rejection sampling to avoid overlapping placements. |
+The factory functions `default_scene()`, `mixed_shapes_scene()`, `stack_scene()`, `scalability_scene()`, and `random_pairs_scene()` produce `SceneConfig` instances -- see [Scene Environment](Scene_Environment).
 
 ---
 
 ### CameraObservation (`boxel_types.py`)
 
-Container for the results of a camera observation cycle. Returned by `BoxelTestEnv.get_camera_observation()`.
+A `@dataclass` container for the results of a camera observation cycle. Returned by `BoxelTestEnv.get_camera_observation()`.
 
-| Attribute | Type | Explanation |
-|-----------|------|-------------|
-| `visible_objects` | `List[str]` | Names of objects visible from the camera. |
-| `object_poses` | `Dict[str, Tuple[np.ndarray, np.ndarray]]` | Maps object names to `(position, orientation)` tuples. |
-| `boxels` | `Optional[List[Boxel]]` | Semantic boxels generated from this observation. `None` until `generate_boxels()` runs. |
-| `rgb_image` | `Optional[np.ndarray]` | RGB image `(H, W, 3)`. Currently always `None` -- reserved for future real-perception integration. |
-| `depth_image` | `Optional[np.ndarray]` | Depth image `(H, W)` in meters. Currently always `None`. |
-| `point_cloud` | `Optional[np.ndarray]` | Point cloud `(N, 3)` in world coordinates. Currently always `None`. |
+| Attribute | Type | Default | Explanation |
+|-----------|------|---------|-------------|
+| `visible_objects` | `List[str]` | required | Names of objects visible from the camera. |
+| `object_poses` | `Dict[str, Tuple[np.ndarray, np.ndarray]]` | required | Maps object names to `(position, orientation)` tuples. |
+| `boxels` | `Optional[List[BoxelData]]` | `None` | Object + shadow boxels generated from this observation. |
+| `rgb_image` | `Optional[np.ndarray]` | `None` | RGB image `(H, W, 3)`. Populated in GUI mode only. |
+| `depth_image` | `Optional[np.ndarray]` | `None` | Depth image `(H, W)` in meters. Populated in GUI mode only. |
+| `point_cloud` | `Optional[np.ndarray]` | `None` | Point cloud `(N, 3)`. Reserved -- not currently populated. |
 
 ---
 
 ## Boxel Types
 
-### Boxel (`boxel_types.py`)
-
-The fundamental spatial primitive: a semantic cuboid representing a task-relevant region. All spatial reasoning and planning operates on boxels.
-
-| Attribute | Type | Explanation |
-|-----------|------|-------------|
-| `center` | `np.ndarray` | World-frame center `[x, y, z]` of the axis-aligned bounding box. |
-| `extent` | `np.ndarray` | Half-dimensions `[x_half, y_half, z_half]` from center to each face. |
-| `object_name` | `Optional[str]` | Name of the associated object (e.g., `"occluder_1"`), or `"free_space"` / `"free_space_merged"` for free-space boxels. `None` for unassigned. |
-| `is_occluded` | `bool` | Whether this boxel is known to be occluded (belief state). Default `False`. |
-| `is_shadow` | `bool` | Whether this is a shadow region cast by an occluder. Default `False`. |
-| `is_free` | `bool` | Whether this boxel represents known free space. Default `False`. |
-| `is_candidate` | `bool` | Whether this is a candidate node being processed during octree subdivision. Default `False`. |
-| `is_occluder` | `bool` | Whether this object boxel casts shadows (set during `generate_boxels()`). Default `False`. |
-
----
-
 ### BoxelType (`boxel_data.py`)
 
 An enum classifying boxels into their semantic role.
 
-| Value | Description | ID Prefix |
-|-------|-------------|-----------|
-| `OBJECT` | Bounding box around a detected physical object. | `obj_XXX` |
-| `SHADOW` | Occluded region where hidden objects may reside. | `shadow_XXX` |
-| `FREE_SPACE` | Known empty space available for object placement. | `free_XXX` |
+| Value | String | Description | ID Prefix |
+|-------|--------|-------------|-----------|
+| `OBJECT` | `"object"` | Bounding box around a detected physical object. | `obj_XXX` |
+| `SHADOW` | `"shadow"` | Occluded region where hidden objects may reside. | `shadow_XXX` |
+| `FREE_SPACE` | `"free_space"` | Known empty space available for object placement. | `free_XXX` |
 
 ---
 
 ### BoxelData (`boxel_data.py`)
 
-The rich, registry-ready representation of a boxel. Extends the basic `Boxel` with a unique ID, typed classification, geometric properties, and relational metadata. Instances are stored in the `BoxelRegistry`.
+The **single boxel representation** used throughout the system. A `@dataclass(kw_only=True)` carrying a unique ID, typed classification, AABB geometry, and relational metadata. Instances are stored in the `BoxelRegistry`.
 
-| Attribute | Type | Explanation |
-|-----------|------|-------------|
-| `id` | `str` | Unique identifier (e.g., `"obj_006"`, `"shadow_001"`, `"free_042"`). |
-| `boxel_type` | `BoxelType` | Semantic classification: OBJECT, SHADOW, or FREE_SPACE. |
-| `min_corner` | `np.ndarray` | AABB minimum corner `[x_min, y_min, z_min]`. |
-| `max_corner` | `np.ndarray` | AABB maximum corner `[x_max, y_max, z_max]`. |
-| `object_name` | `Optional[str]` | Name of the associated object (for OBJECT boxels) or `None`. |
-| `is_occluder` | `bool` | Whether this object casts shadows. Only relevant for OBJECT boxels. |
-| `shadow_boxel_ids` | `List[str]` | IDs of shadow boxels created by this object. Only relevant for OBJECT boxels that are occluders. |
-| `created_by_boxel_id` | `Optional[str]` | ID of the OBJECT boxel that cast this shadow. Only relevant for SHADOW boxels. |
-| `created_by_object` | `Optional[str]` | Name of the object that cast this shadow. Only relevant for SHADOW boxels. |
-| `neighbor_ids` | `Dict[str, List[str]]` | Adjacent boxels in 6 directions: `x_pos`, `x_neg`, `y_pos`, `y_neg`, `z_pos`, `z_neg`. |
-| `on_surface` | `Optional[str]` | Name of the supporting surface (e.g., `"table"`). |
-| `surface_z` | `Optional[float]` | Z coordinate of the supporting surface. |
+| Attribute | Type | Default | Explanation |
+|-----------|------|---------|-------------|
+| `id` | `str` | `""` | Unique identifier (e.g., `"obj_006"`, `"shadow_001"`, `"free_042"`). |
+| `boxel_type` | `BoxelType` | `FREE_SPACE` | Semantic classification: OBJECT, SHADOW, or FREE_SPACE. |
+| `min_corner` | `np.ndarray` | `zeros(3)` | AABB minimum corner `[x_min, y_min, z_min]`. |
+| `max_corner` | `np.ndarray` | `zeros(3)` | AABB maximum corner `[x_max, y_max, z_max]`. |
+| `object_name` | `Optional[str]` | `None` | Name of the associated object (for OBJECT boxels). |
+| `is_occluder` | `bool` | `False` | Whether this object casts shadows. Only relevant for OBJECT boxels. |
+| `shadow_boxel_ids` | `List[str]` | `[]` | IDs of shadow boxels cast by this object. Only for occluder OBJECT boxels. |
+| `created_by_boxel_id` | `Optional[str]` | `None` | ID of the OBJECT boxel that cast this shadow. Only for SHADOW boxels. |
+| `created_by_object` | `Optional[str]` | `None` | Name of the object that cast this shadow. Only for SHADOW boxels. |
+| `neighbor_ids` | `Dict[str, List[str]]` | 6 empty lists | Adjacent boxels keyed by `x_pos`, `x_neg`, `y_pos`, `y_neg`, `z_pos`, `z_neg`. |
+| `on_surface` | `Optional[str]` | `None` | Name of the supporting surface (e.g., `"table"`). |
+| `surface_z` | `Optional[float]` | `None` | Z coordinate of the supporting surface. |
 
 **Computed Properties:**
 
 | Property | Type | Explanation |
 |----------|------|-------------|
-| `center` | `np.ndarray` | Midpoint of min_corner and max_corner. |
+| `center` | `np.ndarray` | Midpoint `(min_corner + max_corner) / 2`. |
 | `extent` | `np.ndarray` | Half-dimensions `(max_corner - min_corner) / 2`. |
-| `volume` | `float` | Volume in cubic meters. |
+| `volume` | `float` | Full AABB volume in cubic meters. |
 
 **Methods:**
 
 | Method | Returns | Explanation |
 |--------|---------|-------------|
-| `to_dict()` | `dict` | Serializes to a JSON-compatible dictionary. |
+| `from_center_extent(center, extent, boxel_type=FREE_SPACE, **kwargs)` | `BoxelData` | Class method. Constructs a boxel from a center and half-extents. |
+| `to_dict()` | `dict` | Serializes to a JSON-compatible dictionary (also embeds `center`, `extent`, `volume`). |
 | `from_dict(data)` | `BoxelData` | Class method. Deserializes from a dictionary. |
 
 ---
 
 ### BoxelRegistry (`boxel_data.py`)
 
-The central container for all boxels in a scene. Provides typed lookup, ID generation, and JSON serialization.
+The central container for all boxels in a scene. Provides typed lookup, ID generation, JSON serialization, and a dirty flag that signals when the planner must be re-initialized.
 
-| Method | Signature | Explanation |
-|--------|-----------|-------------|
-| `generate_id` | `(boxel_type: BoxelType) -> str` | Produces the next unique ID for the given type (e.g., `"obj_007"`, `"shadow_003"`). |
-| `add_boxel` | `(boxel: BoxelData) -> None` | Inserts a boxel into the registry. |
-| `get_boxel` | `(boxel_id: str) -> Optional[BoxelData]` | Retrieves a boxel by ID. |
-| `get_boxels_by_type` | `(boxel_type: BoxelType) -> List[BoxelData]` | Returns all boxels of the given type. |
-| `get_object_boxels` | `() -> List[BoxelData]` | Shorthand for OBJECT-typed boxels. |
-| `get_shadow_boxels` | `() -> List[BoxelData]` | Shorthand for SHADOW-typed boxels. |
-| `get_free_space_boxels` | `() -> List[BoxelData]` | Shorthand for FREE_SPACE-typed boxels. |
-| `compute_neighbors` | `() -> None` | Populates `neighbor_ids` via O(n^2) adjacency checks. Currently not called from active code. |
-| `to_dict` | `() -> dict` | Serializes the entire registry including a summary. |
-| `save_to_json` | `(filepath: str) -> None` | Writes the registry to a JSON file. |
-| `load_from_json` | `(filepath: str) -> BoxelRegistry` | Class method. Loads from a JSON file. |
+| Member | Type / Signature | Explanation |
+|--------|------------------|-------------|
+| `boxels` | `Dict[str, BoxelData]` | Primary store, keyed by boxel ID. |
+| `dirty` | `bool` (property) | `True` when registry state has changed since the last `mark_clean()`. |
+| `mark_clean()` | `-> None` | Clears the dirty flag. |
+| `generate_id(prefix="boxel")` | `-> str` | Returns `f"{prefix}_{n:03d}"` and increments the counter. |
+| `add_boxel(boxel)` | `-> str` | Inserts a boxel, auto-assigning an ID by type prefix if empty. Enforces unique `object_name` for OBJECT boxels. |
+| `get_boxel(boxel_id)` | `-> Optional[BoxelData]` | Retrieves a boxel by ID. |
+| `get_boxels_by_type(boxel_type)` | `-> List[BoxelData]` | Returns all boxels of the given type. |
+| `get_object_boxels()` / `get_shadow_boxels()` / `get_free_space_boxels()` | `-> List[BoxelData]` | Type-specific shorthands. |
+| `remove_boxel(boxel_id)` | `-> Optional[BoxelData]` | Removes and returns a boxel. |
+| `get_adjacent_free_boxels(region_min, region_max, exclude_ids=None, tolerance=0.01)` | `-> List[BoxelData]` | Free-space boxels sharing a face with the given AABB. |
+| `update_after_place(free_boxel_id, object_boxel_id, placed_min, placed_max, table_surface_height)` | `-> None` | Consumes a free boxel and updates the placed object's boxel after a `place` action. Sets the dirty flag. |
+| `to_dict()` | `-> dict` | Serializes the registry plus a summary count breakdown. |
+| `save_to_json(filepath)` | `-> None` | Writes the registry to a JSON file. |
+| `load_from_json(filepath)` | `-> BoxelRegistry` | Class method. Loads a registry from JSON. |
 
-**Factory Function:**
-
-`create_boxel_registry_from_boxels(boxels: List[Boxel]) -> BoxelRegistry` converts a flat list of `Boxel` objects (from perception) into a typed `BoxelRegistry` with unique IDs and shadow-to-object relationships.
+> The registry is built directly: callers instantiate `BoxelRegistry()` and call `add_boxel()` per boxel. There is no longer a `create_boxel_registry_from_boxels()` factory function.
 
 ---
 
 ### OctreeNode (`boxel_types.py`)
 
-A node in the octree used for free-space subdivision. Not a dataclass -- uses a standard `__init__`.
+A node in the octree used for free-space subdivision. A plain class (not a dataclass).
 
 | Attribute | Type | Explanation |
 |-----------|------|-------------|
 | `center` | `np.ndarray` | World-frame center of this octree cell. |
 | `extent` | `np.ndarray` | Half-dimensions of this cell. |
-| `children` | `List[OctreeNode]` | Child nodes (8 children when subdivided, empty when leaf). |
-| `is_leaf` | `bool` | Whether this is a leaf node (no further subdivision). |
-| `state` | `str` | One of `'FREE'`, `'OCCUPIED'`, or `'MIXED'`. |
+| `children` | `List[OctreeNode]` | Child nodes (8 when subdivided, empty when leaf). |
+| `is_leaf` | `bool` | Whether this is a leaf node. |
+| `state` | `str` | One of `'FREE'`, `'OCCUPIED'`, `'MIXED'`. |
 
-**Properties:**
-
-| Property | Returns | Explanation |
-|----------|---------|-------------|
-| `min_bound` | `np.ndarray` | `center - extent` (AABB minimum corner). |
-| `max_bound` | `np.ndarray` | `center + extent` (AABB maximum corner). |
+**Properties:** `min_bound` (`center - extent`) and `max_bound` (`center + extent`).
 
 ---
 
@@ -213,66 +194,79 @@ A node in the octree used for free-space subdivision. Not a dataclass -- uses a 
 
 ### RobotConfig (`streams.py`)
 
-Represents a robot arm configuration (joint angles) produced by IK solving during planning.
+A `@dataclass` representing a robot arm configuration produced by IK solving during planning.
 
-| Attribute | Type | Explanation |
-|-----------|------|-------------|
-| `joint_positions` | `tuple` | 7 joint angles in radians for the Franka Panda arm. Stored as a tuple for hashability. |
-| `name` | `str` | Human-readable label (e.g., `"q_kin_obj_005_2"`, `"q_home"`). Used in plan output. |
-| `is_heuristic` | `bool` | Whether this config was produced by the (now-removed) heuristic IK fallback. Always `False` in current code. |
-| `ignored_body_ids` | `frozenset` | PyBullet body IDs to exclude from collision checks when this config is used as a motion endpoint. Typically contains the grasped object's body ID. |
+| Attribute | Type | Default | Explanation |
+|-----------|------|---------|-------------|
+| `joint_positions` | `np.ndarray` | required | 7 joint angles (radians) for the Franka Panda arm. |
+| `name` | `str` | `""` | Unique human-readable label (e.g., `"q_kin_red_object_7"`). |
+| `is_heuristic` | `bool` | `False` | Whether produced by a fallback/approximate solver. Plans containing heuristic configs are rejected. |
+| `ignored_body_ids` | `frozenset` | `frozenset()` | PyBullet body IDs excluded from collision checks for motions ending at this config. |
+| `held_body_ids` | `frozenset` | `frozenset()` | Subset of `ignored_body_ids` physically attached to the end-effector (audit #58). Distinguishes the held object from a stack support. |
+| `grasp_ee_offset` | `np.ndarray` | `None` | End-effector-relative offset of the held object. |
 
-`RobotConfig` is hashable (via `name`) and implements `__eq__` and `__repr__` for use as a PDDLStream atom.
+`RobotConfig` is hashable and compared **by `name`** -- required for use as a PDDLStream atom.
 
 ---
 
 ### Trajectory (`streams.py`)
 
-A collision-free path through joint space, produced by the motion planner.
+A `@dataclass` representing a collision-free path through joint space, produced by the motion planner.
 
-| Attribute | Type | Explanation |
-|-----------|------|-------------|
-| `waypoints` | `List[RobotConfig]` | Ordered sequence of joint configurations from start to goal. The first waypoint is the start config; the last is the goal config. |
-| `name` | `str` | Human-readable label (e.g., `"traj_q_home_to_q_kin_obj_005_2"`). |
+| Attribute | Type | Default | Explanation |
+|-----------|------|---------|-------------|
+| `waypoints` | `List[RobotConfig]` | required | Ordered configurations from start to goal. First waypoint = start; last = goal. |
+| `name` | `str` | `""` | Unique label (e.g., `"traj_3"`). |
 
-Hashable via `name`. During execution, `waypoints[1:]` are iterated and each is passed to `move_robot_smooth()`.
+Hashable and compared by `name`. During execution, `waypoints[1:]` are iterated and each is passed to `move_robot_smooth()`.
 
 ---
 
 ### Grasp (`streams.py`)
 
-A grasp pose relative to the object being grasped.
+A `@dataclass` representing a grasp pose relative to the boxel being grasped.
 
-| Attribute | Type | Explanation |
-|-----------|------|-------------|
-| `position` | `tuple` | Offset `(dx, dy, dz)` from the object's center to the end-effector position. For top-down grasps: `(0, 0, z_offset)` where `z_offset` is 0.05, 0.10, or 0.15 m. |
-| `orientation` | `tuple` | End-effector orientation as a quaternion `(x, y, z, w)`. For top-down grasps: pointing straight down. |
-| `name` | `str` | Human-readable label (e.g., `"grasp_obj_004_1"`). |
+| Attribute | Type | Default | Explanation |
+|-----------|------|---------|-------------|
+| `position` | `np.ndarray` | required | Offset `[dx, dy, dz]` from the boxel center to the end-effector target. |
+| `orientation` | `np.ndarray` | required | End-effector quaternion `[x, y, z, w]`. Currently always top-down. |
+| `name` | `str` | `""` | Unique label (e.g., `"grasp_red_object_4"`). |
 
-Hashable via `name`. The grasp defines the end-effector goal pose as `object_position + grasp.position` with the given orientation.
+Hashable and compared by `name`. The grasp sampler currently emits a **single** top-down grasp per object, with a Z offset of 0.10 m (`_GRASP_Z_OFFSETS = [0.10]`). See [Robot Control and Streams](Robot_Control_and_Streams).
 
 ---
 
 ## Belief Type
 
-### BeliefState (`test_full_pipeline.py`)
+### BeliefState (`belief.py`)
 
-Tracks the robot's knowledge about where the target might be hidden. Updated after each sensing action and carried across replanning cycles.
+A pure-Python class (no PyBullet or planner dependencies) tracking the robot's knowledge about where the target might be hidden. Constructed as `BeliefState(shadows, target)` and carried across replanning cycles. It was extracted from `test_full_pipeline.py` by audit #26.
 
 | Attribute | Type | Explanation |
 |-----------|------|-------------|
-| `shadow_status` | `Dict[str, str]` | Maps shadow boxel IDs to one of: `"unknown"` (not yet sensed), `"not_here"` (sensed and empty), `"found"` (target discovered here). |
-| `known_empty_shadows` | `set` | Shadow IDs confirmed to be empty. Passed to the planner so it does not re-plan sensing for these shadows. |
-| `occluders_moved` | `Dict[str, str]` | Maps occluder IDs to their destination boxel IDs (e.g., `{"obj_004": "free_023"}`). Passed to the planner to update object positions. |
+| `target` | `str` | Name of the object being searched for. |
+| `shadow_status` | `Dict[str, str]` | Maps each shadow ID to `'unknown'`, `'not_here'`, or `'found'`. |
+| `target_found_in` | `Optional[str]` | Shadow ID where the target was discovered; `None` until found. |
+| `occluders_moved` | `Dict[str, str]` | Maps relocated occluder IDs to their destination boxel IDs. |
 
-The belief state is the bridge between execution and replanning: it accumulates observations across planning cycles, ensuring each replan searches strictly fewer shadow candidates than the previous one.
+**Methods:**
+
+| Method | Explanation |
+|--------|-------------|
+| `mark_sensed(shadow_id, found)` | Sets the shadow's status to `'found'` or `'not_here'`; updates `target_found_in`. |
+| `mark_occluder_moved(occluder_id, destination)` | Records an occluder relocation. |
+| `get_unknown_shadows()` | Returns shadow IDs still `'unknown'`. |
+| `get_known_empty_shadows()` | Returns shadow IDs marked `'not_here'` -- passed to the planner so it does not re-plan sensing for them. |
+| `is_target_found()` | Returns `True` once `target_found_in` is set. |
+
+The belief state is the bridge between execution and replanning: each replan searches strictly fewer shadow candidates than the previous one, because the known-empty set grows monotonically.
 
 ---
 
 **See Also:**
 - [Architecture Overview](Architecture_Overview) -- How these types flow through the system.
 - [Scene Environment](Scene_Environment) -- Where `ObjectInfo`, `ObjectSpec`, and `SceneConfig` are created.
-- [Spatial Reasoning](Spatial_Reasoning) -- Where `Boxel`, `OctreeNode`, and `BoxelRegistry` are populated.
+- [Spatial Reasoning](Spatial_Reasoning) -- Where `BoxelData`, `OctreeNode`, and `BoxelRegistry` are populated.
 - [Robot Control and Streams](Robot_Control_and_Streams) -- Where `RobotConfig`, `Trajectory`, and `Grasp` are produced.
 - [PDDL Domain Reference](PDDL_Domain_Reference) -- How these types map to PDDL predicates and atoms.
 

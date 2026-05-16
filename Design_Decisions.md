@@ -4,25 +4,21 @@
 
 ## Overview
 
-This page documents the key architectural decisions in the Semantic Boxels system, their rationale, and where they deviate from the original thesis proposal. Each decision is grounded in practical constraints (PDDLStream limitations, simulation fidelity, development time) and in established patterns from the TAMP literature. Understanding these decisions is essential for evaluating what the system can and cannot do, and for planning future extensions.
+This page documents the key architectural decisions in the Semantic Boxels system, their rationale, and where they deviate from the original thesis proposal. Each decision is grounded in practical constraints (PDDLStream limitations, simulation fidelity, development time) and in established patterns from the TAMP literature.
+
+The canonical record of accepted simplifications is `THESIS_NOTES.md` (21 numbered sections); proposal alignment gaps are tracked as **PA-\*** items. Section references below (e.g. *§5*) point to `THESIS_NOTES.md`.
 
 ---
 
-## Semantic Boxels vs. Traditional Voxels
+## Semantic Boxels vs. Uniform Voxels
 
 **Decision:** Discretize the workspace into task-relevant semantic regions (boxels) rather than a uniform voxel grid.
 
-**Rationale:**
+A uniform grid treats all space equally -- every cell is the same size and carries no semantic meaning. Semantic boxels are different: **object boxels** tightly bound detected objects, **shadow boxels** cover exactly the camera-occluded regions, and **free-space boxels** are merged into large convex regions. This produces a compact representation (tens of boxels) instead of thousands of uniform voxels, and each boxel carries meaning the planner can use directly.
 
-A uniform voxel grid treats all space equally -- every cell has the same size and no semantic meaning. The planner would need to reason over thousands of cells, most of which are irrelevant. Semantic boxels are different:
+**Quantified, not just asserted.** A uniform-voxelization baseline (`uniform_grid.py`, `--baseline uniform`) was implemented specifically to measure this trade-off. The [Evaluation Framework](Evaluation_Framework) sweeps both representations side by side; audit #77's anytime-compactness sweep studies how far the semantic boxels can be refined within a fixed time budget where a uniform grid cannot scale.
 
-- **Object boxels** tightly bound detected objects -- their size varies with the object.
-- **Shadow boxels** cover exactly the occluded regions -- their shape is determined by camera geometry.
-- **Free-space boxels** are merged into large convex regions -- a single boxel can represent an entire empty area.
-
-This produces a compact representation (~57 boxels for the default scene vs. thousands of uniform voxels) that the PDDL planner can reason over efficiently. Each boxel carries semantic meaning: the planner knows that a shadow is where targets might hide, a free-space region is where objects can be placed, and an object boxel is something that can be grasped.
-
-**Trade-off:** The boxel decomposition is view-dependent (shadows depend on camera position) and assumes axis-aligned bounding boxes. Non-convex or oddly-shaped occlusion patterns are over-approximated.
+**Trade-off:** the boxel decomposition is view-dependent (shadows depend on the camera) and assumes axis-aligned bounding boxes -- non-convex occlusion patterns are over-approximated.
 
 ---
 
@@ -30,41 +26,23 @@ This produces a compact representation (~57 boxels for the default scene vs. tho
 
 **Decision:** The PDDL `sense` action optimistically assumes the target will be found. When execution reveals otherwise, the system replans with updated belief.
 
-**Proposal deviation:** The thesis proposal (Section 4.4.2) defines sense with conditional effects: `stream_get_sensing_outcome` returns `found` or `not_found`, and `(when ...)` branches set different predicates. This would let the planner generate multi-step search plans within a single plan.
+**Proposal deviation (PA-5, §5).** The proposal defines `sense` with conditional effects branching on a `found` / `not_found` observation outcome, which would let a single plan contain a multi-step search.
 
 **Why the deviation:**
 
-1. **PDDLStream + FastDownward cannot do contingent planning.** Conditional effects in PDDL require deterministic outcomes. Branching on observation results requires a contingent planner (POND, CLG), which is outside PDDLStream's architecture.
+1. **PDDLStream + FastDownward cannot do contingent planning.** Branching on observation results requires a contingent planner (POND, CLG), outside PDDLStream's architecture.
+2. **Optimistic planning with replanning on failure is a standard TAMP pattern** under partial observability (Garrett et al., 2020; Kaelbling & Lozano-Perez, 2013).
+3. **Convergence is guaranteed.** For N shadow candidates the reactive approach converges in at most N replan cycles; the known-empty set grows monotonically, so each replan searches strictly fewer candidates.
 
-2. **Optimistic planning with replanning on failure is a standard TAMP pattern** under partial observability (Garrett et al., 2020; Kaelbling & Lozano-Perez, 2013). PDDLStream's own adaptive algorithm is built around optimistic assumptions.
-
-3. **Convergence is guaranteed.** For N shadow candidates, the reactive approach converges in at most N replan cycles. Each replan searches strictly fewer candidates because `known_empty_shadows` grows monotonically.
-
-4. **Belief propagation is correct.** Known-empty shadows and moved occluders carry over across replans. Each plan receives a strictly more informed world model than the previous one.
-
-**Limitation:** The planner cannot optimize sensing ORDER -- it picks whichever shadow FastDownward expands first. A contingent planner could reason about most-likely-first strategies. For the current uniform-prior scenario this does not affect completeness.
-
-**Audit reference:** #61, PA-5, PF-1.
+**Status:** accepted deviation, PA-5 closed -- documented in the thesis as a design choice.
 
 ---
 
 ## Pick-and-Place over Push
 
-**Decision:** Occluder relocation uses pick-and-place (pick up the object, carry it to free space, place it) rather than push (apply force to slide the object).
+**Decision:** Occluder relocation uses pick-and-place rather than push.
 
-**History:** The system originally implemented push as teleportation (`p.resetBasePositionAndOrientation()`). This caused multiple problems:
-
-| Problem | Description |
-|---------|-------------|
-| No robot contact | The arm never touched the object -- it was teleported. |
-| Direction heuristic | Push direction was computed from camera geometry, not physics. |
-| Partial displacement | Push distance was a heuristic; insufficient pushes left shadows still blocked. |
-| State desync | The planner's symbolic state diverged from the physical state after failed pushes. |
-| Non-determinism | Physics settling after teleportation was unpredictable. |
-
-Pick-and-place solves all of these: the robot physically grasps the object, the planner computes the destination (a free-space boxel), and the placement is deterministic. The trade-off is that objects must fit in the gripper, which is not currently the case for the 0.15 m occluder cubes (see [Known Issues and Roadmap](Known_Issues_and_Roadmap), #77).
-
-**Audit reference:** #53 (replacement), #50/#51 (superseded push issues).
+An earlier implementation modelled push as teleportation, which caused the symbolic state to diverge from the physical state, relied on a camera-geometry direction heuristic, and settled non-deterministically. Pick-and-place is deterministic: the robot physically grasps the object, the planner computes a free-space destination, and the placement is verified by physics. The trade-off is that objects must be graspable from above and fit the gripper.
 
 ---
 
@@ -72,29 +50,19 @@ Pick-and-place solves all of these: the robot physically grasps the object, the 
 
 **Decision:** Sensing uses the fixed overhead scene camera rather than a robot-mounted sensor.
 
-**Proposal deviation:** The proposal's `sense` action uses `stream_find_sensing_config` to compute a robot configuration that positions a sensor for observation. This requires a separate sensing motion planner.
+**Proposal deviation (PA-4, §3).** The proposal's `sense` action computes a robot configuration that positions a sensor (`stream_find_sensing_config`).
 
-**Rationale:**
-
-- The fixed overhead camera is sufficient for the tabletop scenario: it can see every shadow region once the blocking occluder is removed.
-- A robot-mounted sensor would add complexity: the planner would need to reason about sensor positioning, the robot might occlude the shadow while trying to observe it, and the motion planner would need to find collision-free sensing configurations.
-- The simplification is well-scoped: extending to a robot-mounted sensor would require adding a `sensing_config` stream and a `(at_config ?q_sense)` precondition to the sense action. The infrastructure for this exists in the archive.
-
-**Audit reference:** PA-4, #36.
+The fixed overhead camera at `[0.1, -0.8, 0.7]` sees every shadow region once the blocking occluder is removed -- sufficient for the tabletop scenario. A robot-mounted sensor would add a sensing-motion planner and the risk of the arm occluding its own view. **Status:** accepted simplification.
 
 ---
 
-## KIF Simplification
+## Know-If Fluent Simplification
 
-**Decision:** Use a single `obj_at_boxel_KIF` predicate instead of the proposal's two-predicate design (`obj_in_Boxel` / `obj_not_in_Boxel`).
+**Decision:** Use a single `obj_at_boxel_KIF` predicate instead of the proposal's two-predicate design.
 
-**Proposal deviation:** The proposal (Section 4.4.1) defines two predicates: `K(p)` = "we know the object IS here" and `K(not p)` = "we know the object is NOT here". The absence of both means "we don't know."
+**Proposal deviation (PA-3, §6).** The proposal defines two predicates -- `K(p)` ("known here") and `K(¬p)` ("known not here") -- with the absence of both meaning "unknown".
 
-**Implementation:** A single `obj_at_boxel_KIF` predicate:
-- **Present** means "we know" (either positively or negatively, depending on whether `obj_at_boxel` is also present).
-- **Absent** means "we don't know."
-
-This is a valid Know-If simplification (Bonet & Geffner style): the KIF predicate tracks whether the truth value has been observed, and the ground-truth `obj_at_boxel` tracks the actual value. Together they encode the same three states:
+The implementation uses one `obj_at_boxel_KIF` predicate: **present** means "known" (the ground-truth `obj_at_boxel` says whether positively or negatively), **absent** means "unknown".
 
 | `obj_at_boxel_KIF` | `obj_at_boxel` | Meaning |
 |--------------------|----------------|---------|
@@ -102,7 +70,7 @@ This is a valid Know-If simplification (Bonet & Geffner style): the KIF predicat
 | Present | Absent | Known NOT here |
 | Present | Present | Known HERE |
 
-**Audit reference:** PA-3.
+This is a valid Know-If simplification (Bonet & Geffner style). **Status:** accepted deviation.
 
 ---
 
@@ -110,85 +78,72 @@ This is a valid Know-If simplification (Bonet & Geffner style): the KIF predicat
 
 **Decision:** Grasp attachment uses `p.createConstraint(JOINT_FIXED)` rather than friction-based finger contact.
 
-**Rationale:**
+**Rationale (§2).** A fixed constraint "welds" the object to the end-effector, bypassing contact physics: it works regardless of object size or weight and never slips. The constraint is created using the **live** end-effector-to-object transform at the moment of grasp, so there is no snap impulse from a planned-vs-actual offset mismatch.
 
-Constraint-based grasping "welds" the object to the end-effector, bypassing contact physics. This is a common simulation simplification in TAMP research:
-
-- It works regardless of object size, shape, or weight.
-- It is deterministic -- no risk of the object slipping.
-- It avoids the need for precise finger-object contact modeling.
-
-**Trade-off:** The constraint produces visual artifacts:
-
-| Artifact | Cause |
-|----------|-------|
-| Objects snap to gripper | The constraint teleports the object to the attachment point. |
-| Neighboring objects fly away | The constraint solver fights the rigid-body simulator, producing large corrective impulses. |
-| Gripper stays open | The constraint holds the object even without finger contact. |
-
-Switching to friction-based grasping would require:
-1. Resizing objects to fit in the Panda's 0.08 m max finger opening (#77).
-2. Setting appropriate lateral friction coefficients.
-3. Adjusting grasp Z offsets so fingers contact the object (not the air above it).
-
-**Audit reference:** #59, #77.
+**Trade-off.** The constraint solver can fight the rigid-body simulator, producing visual artifacts. Switching to friction-based grasping would require resizing objects to the 0.08 m gripper, tuning friction, and adjusting grasp Z offsets. Object-scale / friction grasping is tracked as a deferred, out-of-scope item in the audit.
 
 ---
 
 ## Hidden Sub-Actions in Execution
 
-**Decision:** The Python execution handlers for `pick`, `place`, and `sense` contain hidden sub-actions (moves, IK solves, gripper operations) that the PDDL planner cannot see.
+**Decision:** The Python handlers for `pick`, `place`, `stack`, and `sense` contain sub-actions (approach/retreat moves, IK solves, gripper operations, post-action lifts) that the PDDL planner does not see.
 
-**What is hidden:**
+**What is hidden:** `sense` moves the arm clear of the camera; `pick`/`place`/`stack` run multi-step choreographies with hidden IK solves, a constraint attach/detach, a drop-verification gate, and a ~0.10 m post-action lift.
 
-| PDDL Action | Hidden Sub-Actions |
-|-------------|-------------------|
-| `sense` | 1 move (arm to home) |
-| `pick` | 3 moves (approach, contact, lift), 3 IK solves, 1 open_gripper, 1 close_gripper, 1 createConstraint |
-| `place` | 3 moves (approach, lower, retreat), 3 IK solves, 1 open_gripper, 1 removeConstraint, 30 physics steps |
+**The post-action lift (§19).** A hardcoded ~0.10 m end-effector lift after `place` and `stack` is a workaround for motion-planning fragility -- the supervisor framing is "not cheating, a workaround for the shaky motion planning." It is invisible to the planner because the lifted configuration is carried forward as the next `current_config`. A separate 15 mm *pre-release* lift frees the cube from the finger pads before the gripper opens (audit #85).
 
-**Consequences:**
-- The planner cannot optimize approach/retreat motions or detect collisions on them.
-- Execution-time IK solves can fail (handled by abort-and-replan, #82).
-- The hidden move in `sense` causes PDDL state drift (compensated by `current_config` tracking, #86).
+**Why this is acceptable.** Decomposing pick/place/stack into PDDL sub-actions would multiply stream evaluations and complicate the domain. Modelling pick/place as atomic actions with hidden execution detail is a common TAMP simplification. The PDDL/Python mismatches are catalogued as **PF-1 ... PF-6** in [PDDL Domain Reference](PDDL_Domain_Reference).
 
-**Why this is acceptable:**
-- Decomposing pick/place into sub-actions in PDDL would triple the number of stream evaluations and significantly complicate the domain.
-- Hardcoded approach/retreat heights (0.10 m, 0.25 m) work reliably for the tabletop scenario.
-- This is a common simplification in TAMP research -- most systems model pick/place as atomic actions with hidden execution details.
+---
 
-**Audit reference (2026-03 renumber):** Hidden moves / PDDL–Python scope: **#3** (sense), **#7** (pick), **#8** (place); pragmatic collision-aware sub-moves **#1**. Legacy umbrella **#93** maps to **#3 / #7 / #8**. Resolved items **#79, #82, #86** are in `archive/CODEBASE_AUDIT_RESOLVED.txt`. PF-2, PF-3 label pick/place rows in [PDDL Domain Reference](PDDL_Domain_Reference).
+## Action Costs Bias the Search
 
-**Open-issue numbering:** Audit uses **#1–#13** as of **2026-03-24**; see mapping in [Known Issues and Roadmap](Known_Issues_and_Roadmap).
+**Decision:** The domain uses `:action-costs` with `stack = 2` and all other actions `= 1` (§17).
+
+Without a cost bias the planner would sometimes "stack as rescue" -- stacking an occluder on another object when it cannot find a free-space destination. The higher `stack` cost makes the planner exhaust `place` destinations first. The `--unit-costs` flag overrides this with uniform costs for experiments that need to isolate the effect.
+
+---
+
+## Oracle Perception
+
+**Decision:** Object detection uses PyBullet ground truth, not a learned detector (§1).
+
+`oracle_detect_objects()` casts rays at object AABB corners against ground-truth PyBullet bodies -- there is no sensor noise and no perception model. This is deliberate: it isolates the planning contribution of the thesis from perception error. RGB and depth images are rendered in GUI mode but are not used for detection; point-cloud computation is present but disabled.
+
+---
+
+## Top-Down Grasps Only
+
+**Decision:** The grasp sampler emits only top-down grasps (PA-6, §4).
+
+`sample_grasp()` currently yields a single top-down grasp per object (gripper pointing straight down, one Z offset). No lateral or angled grasps are generated. The supervisors accepted this for the thesis scope; it restricts the system to objects reachable from above.
+
+---
+
+## TAMPURA as a Reference Point
+
+**Decision:** Position the system against **TAMPURA** (Curtis et al., 2024) as a literature comparison rather than a re-implemented baseline (§21).
+
+TAMPURA's *Partial Observability* task is the closest analogue to the find-and-tray-stack scenario. The comparison is drawn from the paper's published numbers, not a live run. The architectural contrast is *when geometry sampling is paid*: TAMPURA front-loads it in an offline Learn-Model phase, whereas this system samples geometry online during every PDDLStream call. Both use FastDownward internally and both plan single-threaded. See `TAMPURA_PLAN.md` and the [Evaluation Framework](Evaluation_Framework).
 
 ---
 
 ## Codebase Policy
 
-### Commented-Out Code Preservation
+`CODEBASE_AUDIT.txt` records several standing policies relevant to anyone modifying the code:
 
-Commented-out code is preserved intentionally. It serves as:
-- Inline documentation of previous approaches.
-- Quick-enable toggles for debugging.
-- Reference for future re-implementation.
-
-Examples:
-- `test_full_pipeline.py`: Commented-out `draw_boxels` call (disabled to simplify pipeline runs).
-- `archive/` folder: Entire previous implementations kept for reference.
-
-**Rule:** Never delete commented-out code without explicit approval. If code is truly obsolete, move it to `archive/` rather than deleting.
-
-### Dead Code Documentation
-
-Dead methods, unused imports, and unreachable code paths documented in audit issues #87-#94 are tracked for awareness but are not scheduled for deletion. They impose no runtime cost and may be needed for future features (evaluation framework, real perception, etc.).
+- **Commented-out code is preserved intentionally** -- as inline documentation, quick-enable toggles, and re-implementation reference. It is never deleted without explicit approval; obsolete code is moved to `archive/`.
+- **Documented dead code is preserved** -- unused methods (point-cloud / depth-buffer helpers, neighbor computation) are tracked but not scheduled for deletion; they impose no runtime cost and may be needed for future perception or evaluation work.
+- **The wiki is updated after every change** to architecture, data structures, algorithms, the PDDL domain, the execution pipeline, or design decisions.
 
 ---
 
 **See Also:**
-- [Known Issues and Roadmap](Known_Issues_and_Roadmap) -- Open **#1–#13**, proposal gaps **PA-1–PA-6**; friction/gripper scale (**#59 / #77** class) remains deferred in audit archive.
+- [Known Issues and Roadmap](Known_Issues_and_Roadmap) -- Open issues, proposal alignment status, and future work.
 - [PDDL Domain Reference](PDDL_Domain_Reference) -- The formal model shaped by these decisions.
 - [Execution Pipeline](Execution_Pipeline) -- Where the hidden sub-actions are implemented.
 - [Planning System](Planning_System) -- How optimistic sensing and replanning work in practice.
+- [Evaluation Framework](Evaluation_Framework) -- The uniform baseline and TAMPURA comparison.
 
 ---
 
