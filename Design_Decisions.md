@@ -74,13 +74,13 @@ This is a valid Know-If simplification (Bonet & Geffner style). **Status:** acce
 
 ---
 
-## Constraint-Based Grasping
+## Friction-Based Grasping (supersedes Constraint-Based Grasping, 2026-08-15)
 
-**Decision:** Grasp attachment uses `p.createConstraint(JOINT_FIXED)` rather than friction-based finger contact.
+**Decision (#P1, ICAPS paper prep):** The grasp is a real friction pinch. `close_gripper` drives both fingers toward a target 3 mm inside the object surface at a 40 N motor budget; PyBullet motor targets persist across simulation steps, so the squeeze stays active through transport. Finger-pad `lateralFriction` is set to 1.2 at robot load. A grasp only counts after **grip verification**: both pads in contact with the object, else reopen and replan. Release is motor-driven position control back to 0.04 m per finger (the audit-#81 `resetJointState` teleport is gone; without a weld pinning the object between the pads, opening is not a friction fight).
 
-**Rationale (§2).** A fixed constraint "welds" the object to the end-effector, bypassing contact physics: it works regardless of object size or weight and never slips. The constraint is created using the **live** end-effector-to-object transform at the moment of grasp, so there is no snap impulse from a planned-vs-actual offset mismatch.
+**History.** The thesis-era system used `p.createConstraint(JOINT_FIXED)` -- a weld that bypassed contact physics, held objects regardless of size or weight, and never slipped (the audits called it "a telekinetic attachment"). Supervisors accepted it for the thesis as a rearrangement-focused simplification; the ICAPS paper requires the workaround removed (PAPER_AUDIT #P1). The switch required resizing scalability-scene occluders to fit the 0.08 m gripper (tall narrow blocks, 0.05-0.06 m wide, 0.10-0.15 m tall -- see [Scene Environment](Scene_Environment)).
 
-**Trade-off.** The constraint solver can fight the rigid-body simulator, producing visual artifacts. Switching to friction-based grasping would require resizing objects to the 0.08 m gripper, tuning friction, and adjusting grasp Z offsets. Object-scale / friction grasping is tracked as a deferred, out-of-scope item in the audit.
+**Trade-off.** Grasps can now genuinely miss (lateral arrival error beyond the ~10 mm descent clearance), toppled tall blocks can become ungraspable for the current single top-down grasp sampler, and failed attempts physically disturb the scene. These are honest failures: grip verification aborts into a replan (with an object-boxel refresh so the replan sees the disturbed scene), and FK-verified IK on both the planning and execution side (>10 mm Cartesian error rejected) prevents reach-edge solutions from bulldozing the scene.
 
 ---
 
@@ -88,9 +88,9 @@ This is a valid Know-If simplification (Bonet & Geffner style). **Status:** acce
 
 **Decision:** The Python handlers for `pick`, `place`, `stack`, and `sense` contain sub-actions (approach/retreat moves, IK solves, gripper operations, post-action lifts) that the PDDL planner does not see.
 
-**What is hidden:** `sense` moves the arm clear of the camera; `pick`/`place`/`stack` run multi-step choreographies with hidden IK solves, a constraint attach/detach, a drop-verification gate, and a ~0.10 m post-action lift.
+**What is hidden:** `sense` moves the arm clear of the camera; `pick`/`place`/`stack` run multi-step choreographies with hidden IK solves, a gripper close with grip verification / a motor-driven open, a drop-verification gate, and a ~0.10 m post-action lift.
 
-**The post-action lift (§19).** A hardcoded ~0.10 m end-effector lift after `place` and `stack` is a workaround for motion-planning fragility -- the supervisor framing is "not cheating, a workaround for the shaky motion planning." It is invisible to the planner because the lifted configuration is carried forward as the next `current_config`. A separate 15 mm *pre-release* lift frees the cube from the finger pads before the gripper opens (audit #85).
+**The post-action lift (§19).** A hardcoded ~0.10 m end-effector lift after `place` and `stack` is a workaround for motion-planning fragility -- the supervisor framing is "not cheating, a workaround for the shaky motion planning." It is invisible to the planner because the lifted configuration is carried forward as the next `current_config`. It is the only hardcoded lift that remains: the audit-#85 15 mm pre-release lift was removed with the weld (#P1), and PAPER_AUDIT #P1 explicitly exempts the post-action lift.
 
 **Why this is acceptable.** Decomposing pick/place/stack into PDDL sub-actions would multiply stream evaluations and complicate the domain. Modelling pick/place as atomic actions with hidden execution detail is a common TAMP simplification. The PDDL/Python mismatches are catalogued as **PF-1 ... PF-6** in [PDDL Domain Reference](PDDL_Domain_Reference).
 

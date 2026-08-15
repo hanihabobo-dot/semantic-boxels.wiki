@@ -94,11 +94,11 @@ Dispatched to `handle_sense_action()` in `execution.py`. See **Sensing** below.
 
 ### pick
 
-`execute_pick()` runs a choreographed sequence: open the gripper, move to an approach pose, lower to a contact height (the cube's top minus a 5 mm grasp margin), close the gripper to a cube-aware finger target, attach the object with `p.createConstraint(JOINT_FIXED)` using the **live** end-effector-to-object transform (audit #98), and apply a post-action lift. The constraint ID and held body ID are returned. If contact IK fails, the handler returns `None`, triggering a replan.
+`execute_pick()` runs a choreographed sequence: move to an approach pose, lower to a contact height (the cube's top minus a 5 mm grasp margin), close the gripper toward a target 3 mm **inside** the object surface so the finger motors keep pressing at the 40 N budget, and verify the grip: both finger pads must be in contact with the object, otherwise the gripper reopens and the handler returns `None` for a replan (#P1, 2026-08-15 -- the former `p.createConstraint(JOINT_FIXED)` weld is removed; pad friction alone carries the object). A post-action lift follows the verified grasp. The held body ID and final config are returned; IK failure likewise returns `None`.
 
 ### place
 
-`execute_place()` moves to an approach pose, lowers to the release height, applies a **15 mm pre-release lift** to free the cube from the finger pads (audit #85), opens the gripper, removes the constraint, runs the drop-verification gate, and applies a post-action lift. On success it calls `registry.update_after_place()`, recomputes shadow blockers, and records the relocation in the belief state.
+`execute_place()` moves to an approach pose, lowers to the release height, opens the gripper through the finger motors (no teleport, no constraint -- #P1), runs the drop-verification gate, and applies a post-action lift. The audit-#85 15 mm pre-release lift was removed with the weld: the friction grasp holds the cube flat between both pads (pick tilt <= ~1.6 deg observed), so the tilted-corner wedge that motivated it is gone. On success it calls `registry.update_after_place()`, recomputes shadow blockers, and records the relocation in the belief state.
 
 ### stack
 
@@ -107,7 +107,7 @@ Dispatched to `handle_sense_action()` in `execution.py`. See **Sensing** below.
 ### Post-Action Lift and Drop Verification
 
 - **`_apply_post_action_lift()`** raises the end-effector ~0.10 m after pick, place, and stack. It is a workaround for motion-planning fragility and is invisible to the planner (audit #36).
-- **`_release_and_verify_drop()`** is a 4-signal gate (audit #80, up to 3 attempts) confirming a release succeeded: (i) the constraint is gone, (ii) the cube's bottom is within 2 cm of the expected support height, (iii) lateral drift is under 1 mm across 20 settle steps, and (iv) there are zero contacts between the released object and any robot link.
+- **`_release_and_verify_drop()`** is a 4-signal gate (audit #80, up to 3 attempts) confirming a release succeeded: (i) both fingers physically reached max open (>= 0.038 m -- the #P1 analog of the old constraint-gone probe), (ii) the cube's bottom is within 2 cm of the expected support height, (iii) lateral drift is under 1 mm across 20 settle steps, and (iv) there are zero contacts between the released object and any robot link.
 
 ---
 
@@ -148,7 +148,7 @@ A run is only reported as a success when the physics confirms it -- symbolic bel
 
 | Goal | Verifier | Check |
 |------|----------|-------|
-| `holding` | `_verify_holding()` | The grasp constraint exists and binds the target body. |
+| `holding` | `_verify_holding()` | The dispatcher's held body is the target AND both finger pads press it with >= 0.5 N summed normal force (#P1: a live friction pinch, no constraint). |
 | `stack` / `find-and-tray-stack` | `_verify_goal_physics()` | Walks the goal AST: `_verify_cube_on()` (cube bottom matches support top within 5 mm and is within its XY footprint) and `_verify_on_table()`. |
 
 ---
@@ -226,7 +226,7 @@ Each run directory contains the full log, `boxel_data.json`, the exported PDDL p
 - [Scene Environment](Scene_Environment) -- The PyBullet environment that execution operates within.
 - [PDDL Domain Reference](PDDL_Domain_Reference) -- The PDDL actions that map to these execution handlers.
 - [Evaluation Framework](Evaluation_Framework) -- How `timing_summary.json` is aggregated across runs.
-- [Design Decisions](Design_Decisions) -- Why actions contain hidden sub-actions and use constraint-based grasping.
+- [Design Decisions](Design_Decisions) -- Why actions contain hidden sub-actions; friction-based grasping (#P1).
 
 ---
 

@@ -101,7 +101,7 @@ graph LR
 
 `default_scene()` creates a deterministic, hardcoded scene with no randomization:
 
-**Occluders** -- 3 boxes, half-extent `0.0375` m (7.5 cm cubes):
+**Occluders** -- 3 boxes, half-extents `[0.030, 0.030, 0.0375]` m (6 cm wide, 7.5 cm tall blocks; #P1 2026-08-15: narrowed from 7.5 cm cubes so a friction grasp clears the 0.08 m finger opening, height kept for unchanged shadows):
 
 | Name | Position (X, Y) | Color |
 |------|-----------------|-------|
@@ -153,7 +153,7 @@ A scene with **no occluders** and `n_objects` identical 5 cm cubes (half-extent 
 
 ### `scalability_scene(n_occluders=3, n_targets=4, n_hidden=0, seed=0)`
 
-A randomly generated scene for evaluation. All objects are boxes; occluder half-extents are drawn from `uniform(0.030, 0.045)` and target half-extents from `uniform(0.020, 0.028)`. When `n_hidden > 0`, the first `n_hidden` targets are placed behind occluders via a raycast-verified hidden-position search (`_hidden_xy_positions`, audit #29). Seeded for reproducibility.
+A randomly generated scene for evaluation. All objects are boxes. #P1 (2026-08-15) resized them for friction grasping: occluders are tall narrow blocks (XY half-extent `uniform(0.025, 0.030)`, Z half-extent `uniform(0.050, 0.075)` -- 5-6 cm wide so they fit the 0.08 m gripper, 10-15 cm tall so occlusion improves), and target half-extents draw from `uniform(0.015, 0.020)` so the hidden-placement jitter window stays positive. (Pre-#P1: occluder cubes `uniform(0.030, 0.045)` -- up to 9 cm, over the gripper opening -- and targets `uniform(0.020, 0.028)`.) When `n_hidden > 0`, the first `n_hidden` targets are placed behind occluders via a raycast-verified hidden-position search (`_hidden_xy_positions`, audit #29). Seeded for reproducibility; note taller occluders cast longer shadows, so per-seed scenes and visibility statistics differ from thesis-era sweeps (re-baselined in CB#113).
 
 ### `random_pairs_scene(n_occluders=3, extra_distractors=0, seed=0)`
 
