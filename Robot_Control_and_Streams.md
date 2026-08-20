@@ -184,7 +184,7 @@ move_robot_smooth(robot_id, target_joints, gui=False, steps=60)
 
 It linearly interpolates from the current joint state to `target_joints` over `steps` steps (default `60`; the execution dispatcher calls it with `steps=30` for trajectory waypoints), driving all 7 arm joints with `p.setJointMotorControl2(POSITION_CONTROL, force=240)` and stepping the simulation. If `gui=True`, a short sleep is added for visual smoothness.
 
-An **endpoint convergence hold** (#P1, 2026-08-15) follows the stream: the final target is held under position control until all joints are within 2 mrad or a 120-step cap expires. Streamed interpolation could undershoot the final pose by 10-20 mm of EE travel at awkward postures -- harmless for transit under the weld, but fatal for a friction grasp that needs lateral centering inside the ~10 mm descent clearance.
+An **endpoint convergence hold** (#P1, 2026-08-20) follows the stream: the final target is held under position control until all joints are within 2 mrad or a 120-step cap expires. Streamed interpolation could undershoot the final pose by 10-20 mm of EE travel at awkward postures -- harmless for transit under the weld, but fatal for a friction grasp that needs lateral centering inside the ~10 mm descent clearance.
 
 ### `open_gripper()` / `close_gripper()` (`robot_utils.py`)
 
@@ -192,7 +192,7 @@ Control the parallel-jaw gripper.
 
 | Function | Mechanism | Notes |
 |----------|-----------|-------|
-| `open_gripper()` | 160 steps of `POSITION_CONTROL` toward 0.04 m per finger (force 200); prints a stall warning if either finger ends short of 0.038 m | Motor-driven release (#P1, 2026-08-15). The audit-#81 teleport existed because the weld pinned the object between the pads and the motors lost that fight; with the weld gone the pads withdraw normal to the contact faces and plain position control reaches max. |
+| `open_gripper()` | 160 steps of `POSITION_CONTROL` toward 0.04 m per finger (force 200); prints a stall warning if either finger ends short of 0.038 m | Motor-driven release (#P1, 2026-08-20). The audit-#81 teleport existed because the weld pinned the object between the pads and the motors lost that fight; with the weld gone the pads withdraw normal to the contact faces and plain position control reaches max. |
 | `close_gripper(robot_id, gui=False, target_finger_pos=0.01, force=40)` | 60 steps of `POSITION_CONTROL` toward `target_finger_pos` per finger | #P1: now the load path. `execute_pick` passes `cube_half_width - 3 mm`; the pads stop at the surface and keep pressing at up to 40 N. Motor targets persist across simulation steps, so the squeeze stays active through transport, and pad friction (`lateralFriction` 1.2, set at robot load) carries the object. |
 
 The Panda's maximum finger opening is 0.08 m (0.04 m per finger). Since #P1 the grip is a genuine friction pinch verified by contact (both pads must touch, else `execute_pick` reopens and replans); `solve_ik()` additionally FK-verifies every solution and rejects poses more than 10 mm from the Cartesian target, as does the stream-side `_pybullet_ik()` -- see [Design Decisions](Design_Decisions).

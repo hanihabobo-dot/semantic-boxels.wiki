@@ -94,7 +94,7 @@ Dispatched to `handle_sense_action()` in `execution.py`. See **Sensing** below.
 
 ### pick
 
-`execute_pick()` runs a choreographed sequence: move to an approach pose, lower to a contact height (the cube's top minus a 5 mm grasp margin), close the gripper toward a target 3 mm **inside** the object surface so the finger motors keep pressing at the 40 N budget, and verify the grip: both finger pads must be in contact with the object, otherwise the gripper reopens and the handler returns `None` for a replan (#P1, 2026-08-15 -- the former `p.createConstraint(JOINT_FIXED)` weld is removed; pad friction alone carries the object). A post-action lift follows the verified grasp. The held body ID and final config are returned; IK failure likewise returns `None`.
+`execute_pick()` runs a choreographed sequence: move to an approach pose, lower to a contact height (the cube's top minus a 5 mm grasp margin), close the gripper toward a target 3 mm **inside** the object surface so the finger motors keep pressing at the 40 N budget, and verify the grip: both finger pads must be in contact with the object, otherwise the gripper reopens and the handler returns `None` for a replan (#P1, 2026-08-20 -- the former `p.createConstraint(JOINT_FIXED)` weld is removed; pad friction alone carries the object). A post-action lift follows the verified grasp. The held body ID and final config are returned; IK failure likewise returns `None`.
 
 ### place
 

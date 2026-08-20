@@ -74,7 +74,7 @@ This is a valid Know-If simplification (Bonet & Geffner style). **Status:** acce
 
 ---
 
-## Friction-Based Grasping (supersedes Constraint-Based Grasping, 2026-08-15)
+## Friction-Based Grasping (supersedes Constraint-Based Grasping, 2026-08-20)
 
 **Decision (#P1, ICAPS paper prep):** The grasp is a real friction pinch. `close_gripper` drives both fingers toward a target 3 mm inside the object surface at a 40 N motor budget; PyBullet motor targets persist across simulation steps, so the squeeze stays active through transport. Finger-pad `lateralFriction` is set to 1.2 at robot load. A grasp only counts after **grip verification**: both pads in contact with the object, else reopen and replan. Release is motor-driven position control back to 0.04 m per finger (the audit-#81 `resetJointState` teleport is gone; without a weld pinning the object between the pads, opening is not a friction fight).
 
