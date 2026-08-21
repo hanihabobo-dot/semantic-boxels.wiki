@@ -124,7 +124,7 @@ The outcome is one of four:
 | `found_target` | Any ray hits the target's body ID | Mark the shadow `'found'`; proceed to retrieve the target. |
 | `still_blocked` | Rays hit an occluder or the robot, none hit the target | Increment a blocked counter; replan. After 3 strikes the shadow is marked empty (audit #21). Since #P1 F2 re-keyed `blocks_view_at` to the occluder's *current* boxel, the planner no longer walks into doomed senses after a relocation -- the 3-strike giveup remains only as a bound for shadows that stay physically unclearable. |
 | `contains_nontarget` | A non-target body is detected in the shadow | Register the discovered body as a new occluder/shadow; mark this shadow empty; replan. |
-| `clear_but_empty` | The shadow is clear but contains nothing | Mark the shadow `'not_here'`; replan. |
+| `clear_but_empty` | The shadow is clear but contains nothing | Mark the shadow `'not_here'`; replan. **Sibling batch-sense** (2026-08-21): the caster's remaining fragments are immediately re-cast with the same 147-ray grid, and every fragment *also* observed empty is removed in the same sense action -- since F3 one caster casts several fragments, and without this a single sense cleared only its own fragment while the GUI kept showing the caster's other shadows. Blocked or non-empty fragments stay for a planned sense of their own. |
 
 ### `handle_sense_action()`
 
