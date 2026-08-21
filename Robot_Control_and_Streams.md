@@ -165,11 +165,11 @@ The PDDLStream stream generator for IK solutions to **stack one object on anothe
 BoxelStreams.compute_stack_kin_solution(obj_id, on_obj_id, grasp) -> Generator[RobotConfig]
 ```
 
-It derives the end-effector target from the support object's live AABB top plus the held object's half-height. The held half-height is read from the held object's registry boxel, or -- for hidden pre-sense targets that lack a boxel -- from a PyBullet `getAABB()` fallback (audit #55). The resulting `RobotConfig` carries `ignored_body_ids = {held, support}` (lazy-collision pattern) and `held_body_ids = {held}` separately, so `plan_motion()` does not misclassify the support cube as attached to the end-effector (audit #58).
+It derives the end-effector target from the support object's **registry boxel** top (the perception estimate, kept fresh by `refresh_object_aabbs`) plus the held object's half-height (#P1 step 2d, 2026-08-21 — the previous live-`getAABB` preference leaked a pre-discovery support's true position into the kin target). The held half-height comes from the held object's registry boxel, or the `NOMINAL_HIDDEN_EXTENTS` 4 cm class prior for a pre-sense hidden target; a support with no boxel yields nothing (pose never observed). The resulting `RobotConfig` carries `ignored_body_ids = {held, support}` (lazy-collision pattern) and `held_body_ids = {held}` separately, so `plan_motion()` does not misclassify the support cube as attached to the end-effector (audit #58).
 
 ### `test_boxel_fits()` and `test_target_can_hide_in_shadow()`
 
-`test_boxel_fits()` returns `True` when a destination boxel's AABB half-extents are at least as large as the object's on all three axes. `test_target_can_hide_in_shadow()` adds a stability check and a raycast test that a candidate placement inside a shadow is actually occluded from the camera. Both are called by `_build_init()` to precompute `(boxel_fits ?o ?b)` facts -- they are **not** wired as PDDLStream streams. See [Planning System](Planning_System).
+`test_boxel_fits()` returns `True` when a destination boxel's AABB half-extents are at least as large as the object's on all three axes. `test_target_can_hide_in_shadow()` adds a stability check and a raycast test that a candidate placement inside a shadow is actually occluded from the camera. Both are called by `_build_init()` to precompute `(boxel_fits ?o ?b)` facts -- they are **not** wired as PDDLStream streams. Object sizes come from registry boxels (perception estimates); a pre-sense hidden object without a boxel uses the `NOMINAL_HIDDEN_EXTENTS` 4 cm class prior (#P1 step 2d -- the previous `p.getAABB` fallback leaked the hidden instance's true size into planner facts). See [Planning System](Planning_System).
 
 ---
 
