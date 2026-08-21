@@ -31,7 +31,11 @@ A `BoxelRegistry` is built from all boxels (objects, shadows, merged free space)
 
 ### Phase 4: Hidden-Object Scenario
 
-The goal is constructed based on `--goal` (see **Goal Modes** below). `oracle_detect_objects()` identifies hidden targets; `compute_shadow_blockers()` builds the `shadow_occluder_map`.
+The goal is constructed based on `--goal` (see **Goal Modes** below). `oracle_detect_objects()` identifies hidden targets; `compute_shadow_blockers()` builds the `shadow_occluder_map`. The classification names the fragment the shared sense grid can actually hit (`perception.grid_would_hit`, F5), so the "ORACLE: Actually hidden in ..." line always points at a fragment whose sense can really find the target.
+
+### Pre-flight (seed-retry layer, before `main()`)
+
+Before the real (possibly GUI) run starts, a headless DIRECT probe constructs the exact scene and vets it; retryable failures re-roll the seed (up to 10x under `--seed-retry` or an auto-drawn seed; an explicit pinned seed fails loud). Checks, in order: scene constructibility ("Could not place", reach-disk asserts), the find-and-tray-stack role split (>= 1 visible and >= 1 hidden target), and the **F5 sensable guarantee** (2026-08-21): every oracle-hidden target must sit inside a final F3 shadow fragment that `perception.grid_would_hit()` confirms the sense ray grid would hit -- the predicate consumes the identical endpoint list the live sense casts, so the spawn-time promise "this target is findable by sensing" and the physical sense cannot disagree. Camera-ray occlusion alone is not enough: the fragment carve can leave a camera-hidden target outside every fragment (observed on seed 999), and sense is the only mid-episode discovery mechanism, so such episodes are structurally unwinnable at spawn.
 
 ### Phase 5: Planning Loop
 

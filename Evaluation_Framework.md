@@ -56,7 +56,7 @@ For each cell, `eval_runner.py`:
 2. Runs `python test_full_pipeline.py <argv>` as a **subprocess** (`subprocess.run` with a timeout). A subprocess is used, not an import, so each cell gets a clean PyBullet state.
 3. Copies the run's `timing_summary.json` into the cell directory (or writes a `success=False` stub on timeout/crash).
 
-`--skip-existing` reuses a cell's existing `timing_summary.json` (crash-resume); `--seed-retry` is passed through for random-pairs cells so the pipeline can deterministically re-roll infeasible-geometry seeds.
+`--skip-existing` reuses a cell's existing `timing_summary.json` (crash-resume); `--seed-retry` is passed through for random-pairs **and scalability** cells (F5, 2026-08-21) so the pipeline can deterministically re-roll infeasible-geometry seeds and seeds that fail the F5 sensable-guarantee pre-flight (hidden target outside every sense-hittable shadow fragment -- structurally unwinnable). Without it those scalability cells would hard-fail into `exit_reason=no_summary` and silently shrink the arm's effective N.
 
 ### Output Layout
 
