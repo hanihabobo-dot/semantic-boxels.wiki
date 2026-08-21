@@ -80,7 +80,7 @@ is_config_collision_free(
 
 ### `is_path_collision_free()` (`robot_utils.py`)
 
-Samples `n_checks=8` configurations along the linear interpolation between two configs and runs `is_config_collision_free()` on each. Returns `True` only if every sample passes.
+Samples `n_checks=8` configurations along the linear interpolation between two configs and runs `is_config_collision_free()` on each. Returns `True` only if every sample passes. With `strict_gripper_interior=True` (2026-08-21, set by `plan_motion` for pick/place paths), the gripper-collision exemption applies only to samples in the first/last 20% of the path: the endpoints may sit in clutter, but the transit interior checks the fingers strictly -- the blanket relaxation used to certify open-finger sweeps straight through tall occluders (the field side-push knock-downs).
 
 ---
 
@@ -196,7 +196,7 @@ Control the parallel-jaw gripper.
 | Function | Mechanism | Notes |
 |----------|-----------|-------|
 | `open_gripper()` | 160 steps of `POSITION_CONTROL` toward 0.04 m per finger (force 200); prints a stall warning if either finger ends short of 0.038 m | Motor-driven release (#P1, 2026-08-20). The audit-#81 teleport existed because the weld pinned the object between the pads and the motors lost that fight; with the weld gone the pads withdraw normal to the contact faces and plain position control reaches max. |
-| `close_gripper(robot_id, gui=False, target_finger_pos=0.01, force=40)` | 60 steps of `POSITION_CONTROL` toward `target_finger_pos` per finger | #P1: now the load path. `execute_pick` passes `cube_half_width - 3 mm`; the pads stop at the surface and keep pressing at up to 40 N. Motor targets persist across simulation steps, so the squeeze stays active through transport, and pad friction (`lateralFriction` 1.2, set at robot load) carries the object. |
+| `close_gripper(robot_id, gui=False, target_finger_pos=0.01, force=60)` | 60 steps of `POSITION_CONTROL` toward `target_finger_pos` per finger | #P1: now the load path. `execute_pick` passes `cube_half_width - 3 mm`; the pads stop at the surface and keep pressing at up to 60 N (raised from 40 N on 2026-08-21 after field transit slips; still inside the real Panda's 70 N continuous envelope). Motor targets persist across simulation steps, so the squeeze stays active through transport, and pad friction (`lateralFriction` 1.2, set at robot load) carries the object. |
 
 The Panda's maximum finger opening is 0.08 m (0.04 m per finger). The fingers **spawn closed** (`panda.urdf` prismatic joints have `lower=0.0` and `loadURDF` zeroes every joint), so `_setup_scene` resets them to 0.04 on both clients right after robot load (#P1 F1, 2026-08-20) -- without this, the episode's first descent ground the closed fingertips into the object top and grip verification passed on a phantom hold. Since #P1 the grip is a genuine friction pinch verified by contact **and aperture**: both pads must touch *and* each finger must sit within ~6 mm of the object's half-width (F1 -- link identity alone cannot distinguish a pinch from fingertips standing on the object top), else `execute_pick` reopens and replans. `solve_ik()` additionally FK-verifies every solution and rejects poses more than 10 mm from the Cartesian target (with F4's self-seeded refinement), as does the stream-side `_pybullet_ik()` -- see [Design Decisions](Design_Decisions).
 
