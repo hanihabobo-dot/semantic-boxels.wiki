@@ -109,22 +109,24 @@ Dispatched to `handle_sense_action()` in `execution.py`. See **Sensing** below.
 
 ### `sense_shadow_raycasting()`
 
-Sensing fires a **7x7 ray grid at 3 Z levels (147 rays total)** from the camera into a shadow volume:
+Sensing fires the **shared sense ray grid** (`perception.sense_ray_slices()`, F5 2026-08-21) from the camera into a shadow volume -- typically ~150-1000 rays depending on fragment size:
 
-| Z Level | Height |
-|---------|--------|
-| Low | `shadow_z_min + 0.04` m |
-| Mid | `shadow_z_min + 0.33 * height` |
-| High | `shadow_z_min + 0.67 * height` |
+| Z Slice | Height | Density |
+|---------|--------|---------|
+| Dense low | `shadow_z_min + min(0.02, height/2)` m | Adaptive, <= 12 mm endpoint spacing (capped at 64/axis, cap logged) |
+| Mid | `shadow_z_min + 0.33 * height` | 7x7 |
+| High | `shadow_z_min + 0.67 * height` | 7x7 |
+
+Slice heights are clamped inside the fragment's Z range and near-duplicate slices are merged (thin elevated sliver fragments get one real slice instead of three vacuous ones above their top). The dense low slice is the F5 fix: rays terminate at their endpoints, so the old lowest slice at `+0.04` m flew **above** the tops of the post-resize 3-4 cm targets -- no ray could ever hit a table-resting target, every hidden target's fragment was eventually "observed empty", and every holding episode was structurally unwinnable. An endpoint 2 cm above the base lies *inside* any >= 3 cm cube whose footprint contains it, and 12 mm spacing guarantees such an endpoint exists for any cube centred inside the fragment. `perception.grid_would_hit()` answers the same question in pure geometry from the identical endpoint list, so spawn-time findability claims and the physical sense cannot disagree.
 
 The outcome is one of four:
 
 | Outcome | Condition | Effect |
 |---------|-----------|--------|
 | `found_target` | Any ray hits the target's body ID | Mark the shadow `'found'`; proceed to retrieve the target. |
-| `still_blocked` | More than 5% of rays hit an occluder or the robot, none hit the target | **Partial-reveal shrink** (2026-08-21): the fragment is shrunk to the blocked rays' padded bounding box **in all three axes** (a top-only blockage shrinks the fragment to a top slab; Z is padded by a full ray-slice spacing so unsampled volume is never claimed observed) -- the clear rays observed the rest of the region empty, so the belief, planner grounding, and GUI wireframe track only what is actually still hidden. Then increment a blocked counter; replan. After 3 strikes the shadow is marked empty (audit #21). Since #P1 F2 re-keyed `blocks_view_at` to the occluder's *current* boxel, the planner no longer walks into doomed senses after a relocation. The pick giveup that can make a blocker permanent is itself non-absorbing (parole after 4 replans, max 2). |
+| `still_blocked` | More than 5% of **some slice's** rays hit an occluder or the robot, none hit the target (F5: fractions are per-slice -- the dense low slice must not dilute a genuinely blocked upper region below the tolerance; the reported fraction is the worst slice's) | **Partial-reveal shrink** (2026-08-21): the fragment is shrunk to the blocked rays' padded bounding box **in all three axes** -- each blocked endpoint is padded by half *its own slice's* X/Y spacing and by the actual Z gap to the neighbouring slice or fragment boundary, so unsampled volume is never claimed observed and the mixed-density grid pads honestly. The clear rays observed the rest of the region empty, so the belief, planner grounding, and GUI wireframe track only what is actually still hidden. Then increment a blocked counter; replan. After 3 strikes the shadow is marked empty (audit #21). Since #P1 F2 re-keyed `blocks_view_at` to the occluder's *current* boxel, the planner no longer walks into doomed senses after a relocation. The pick giveup that can make a blocker permanent is itself non-absorbing (parole after 4 replans, max 2). |
 | `contains_nontarget` | A non-target body is detected in the shadow | Register the discovered body as a new occluder/shadow; mark this shadow empty; replan. |
-| `clear_but_empty` | The shadow is clear but contains nothing | Mark the shadow `'not_here'`; replan. **Sibling batch-sense** (2026-08-21): the caster's remaining fragments are immediately re-cast with the same 147-ray grid, and every fragment *also* observed empty is removed in the same sense action -- since F3 one caster casts several fragments, and without this a single sense cleared only its own fragment while the GUI kept showing the caster's other shadows. Blocked or non-empty fragments stay for a planned sense of their own. |
+| `clear_but_empty` | The shadow is clear but contains nothing | Mark the shadow `'not_here'`; replan. **Sibling batch-sense** (2026-08-21): the caster's remaining fragments are immediately re-cast with the same shared ray grid, and every fragment *also* observed empty is removed in the same sense action -- since F3 one caster casts several fragments, and without this a single sense cleared only its own fragment while the GUI kept showing the caster's other shadows. Blocked or non-empty fragments stay for a planned sense of their own. |
 
 ### `handle_sense_action()`
 
@@ -132,7 +134,7 @@ Dispatches on the outcome: updates `BeliefState`, removes emptied shadows from t
 
 ### `compute_shadow_blockers()`
 
-Uses a coarser **5x5 ray grid** (25 rays, single Z level) per shadow to determine **all** objects in the camera-to-shadow corridor. The resulting `shadow_occluder_map` feeds `blocks_view_at` facts to the planner. A parent-relationship fallback adds the shadow's creating occluder when no rays hit anything.
+Casts the **same shared ray grid** as the sense (F5; it used to be a single 5x5 mid-height slice that could not see short bodies in front of a fragment's low region) to determine the objects in the camera-to-shadow corridor. Blocker selection is **tolerance-aligned** with the sense classifier: an object is listed only if removing it is needed to bring every slice's blocked fraction under the shared 5% marginal tolerance (`perception.SENSE_MARGINAL_BLOCKED_FRACTION`) -- exactly the condition under which the sense would return `still_blocked` because of it. Any-hit listing would pin a shadow blocked over single grazing rays the sense itself tolerates (`blocks_view_at` is keyed to the blocker's current boxel), forcing pointless relocate-again plans. An empty blocker list is therefore a legitimate state: the shadow is effectively view-clear and directly sensable. The parent-relationship fallback (creating occluder added when rays hit nothing) is now gated on face-adjacency -- it exists for shared-face grazes and must not re-pin a relocated creator. The resulting `shadow_occluder_map` feeds `blocks_view_at` facts to the planner.
 
 ---
 
@@ -195,7 +197,7 @@ The planner produces: move to `red_object`, pick it up, move to a free-space box
 
 ### Execution
 
-The move/pick/place actions relocate the occluder. The `sense` action moves the arm clear, fires the 147-ray grid, and -- if a ray hits the target -- returns `found_target`. The remaining move/pick actions retrieve the target. `_verify_holding()` confirms success.
+The move/pick/place actions relocate the occluder. The `sense` action moves the arm clear, fires the shared sense ray grid, and -- if a ray hits the target -- returns `found_target`. The remaining move/pick actions retrieve the target. `_verify_holding()` confirms success.
 
 ### Alternative: Target Not in the First Shadow
 

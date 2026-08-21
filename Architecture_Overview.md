@@ -160,6 +160,7 @@ flowchart TD
 |--------|---------------------|---------|---------------|
 | `test_full_pipeline.py` | `main`, goal builders, physics verifiers | End-to-end pipeline: phases, planning loop, action dispatch, replanning | [Execution Pipeline](Execution_Pipeline) |
 | `execution.py` | `execute_pick`, `execute_place`, `execute_stack`, `handle_sense_action`, `sense_shadow_raycasting`, `compute_shadow_blockers` | Physical action primitives translating PDDL actions to PyBullet motion | [Execution Pipeline](Execution_Pipeline) |
+| `perception.py` | `sense_ray_slices`, `grid_would_hit`, `SENSE_MARGINAL_BLOCKED_FRACTION` | Shared sense-grid geometry (F5): single source of the sense ray endpoints, the pure-geometry findability predicate, and the marginal-blocked tolerance used by both the sense classifier and the blocker census. Pure numpy, no pybullet -- the seed of the #P1 step-(2) perception module. | [Execution Pipeline](Execution_Pipeline) |
 | `belief.py` | `BeliefState` | Pure-Python epistemic state: per-shadow status, moved occluders | [Core Data Structures](Core_Data_Structures) |
 | `run_logger.py` | `RunLogger`, `parse_pipeline_args`, `report_run_outcome` | Timestamped logging, CLI parser, run reporting, `timing_summary.json` | [Execution Pipeline](Execution_Pipeline) |
 | `smart_filter.py` | `SmartConsoleFilter` | Console stream filter for the `smart` log level | [Execution Pipeline](Execution_Pipeline) |
