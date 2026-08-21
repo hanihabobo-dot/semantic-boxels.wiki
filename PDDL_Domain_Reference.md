@@ -132,10 +132,10 @@ Observe a shadow region to check for the target.
 | Component | Value |
 |-----------|-------|
 | **Parameters** | `?o` (target), `?region` (shadow boxel) |
-| **Preconditions** | `(Obj ?o)`, `(Boxel ?region)`, `(view_clear ?region)`, `(boxel_fits ?o ?region)`, `(not (obj_at_boxel_KIF ?o ?region))` |
+| **Preconditions** | `(Obj ?o)`, `(Boxel ?region)`, `(handempty)`, `(view_clear ?region)`, `(not (obj_at_boxel_KIF ?o ?region))` |
 | **Effects** | `(obj_at_boxel_KIF ?o ?region)`, `(obj_at_boxel ?o ?region)` [optimistic], `(obj_pose_known ?o)`, cost +1 |
 
-`sense` is **optimistic** -- it assumes the target will be found. The `(boxel_fits ?o ?region)` precondition (audit #62) prunes shadows too small to physically contain the target. When execution reveals the target is absent, the loop replans -- see [Design Decisions](Design_Decisions).
+`sense` is **optimistic** -- it assumes the target will be found. When execution reveals the target is absent, the loop replans -- see [Design Decisions](Design_Decisions). The `(handempty)` precondition (2026-08-21) forces **place-before-sense**: a held object sits with the arm in the fixed camera's ray cone, so sensing with a full gripper was physically self-defeating (measured 100% self-blockage sensing the held occluder's own shadow); note that action costs could not have enforced this ordering, since both orderings contain the same actions and therefore cost the same. (The earlier `(boxel_fits ?o ?region)` gate, audit #62, was dropped from `sense` by commit a0e536b; size-pruning happens via the `boxel_fits` facts consumed elsewhere.)
 
 ### move
 

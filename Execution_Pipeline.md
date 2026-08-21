@@ -50,7 +50,7 @@ while not loop_done():
     dispatch_actions(plan)        # may break early on sensing / failure
 ```
 
-Each iteration: re-boxelizes a dirty registry, mirrors the scene into the plan client, calls `planner.plan()`, and dispatches the plan action-by-action. If `planner.plan()` returns `None` while the robot is holding something, an audit-#58 safety net releases the object and retries.
+Each iteration: re-boxelizes a dirty registry, mirrors the scene into the plan client, calls `planner.plan()`, and dispatches the plan action-by-action. If `planner.plan()` returns `None` while the robot is holding something, the loop plans a minimal **disposal** instead (goal `(handempty)` -- a reasoned `place` that respects the placement-blocking facts; 2026-08-21, replacing the retired audit-#58 blind release-in-place, whose unreasoned drop spot could land inside shadow corridors and re-block them). If even the disposal is unplannable, the episode ends honestly with `no_plan_while_holding` -- the held object is never blind-dropped.
 
 **Termination** (audit #107 removed the per-episode replan cap): the loop ends when the goal is met, a give-up fires (3 failed drop retries -> `drop_failed`; per-shadow 3-strike `still_blocked` -> `all_searched` once every shadow is observed-empty or given up; per-object 3-strike pick failures withdrawing objects from the grasp stream -> `pick_giveup` when no plan remains, #P1 F2), the planner returns no plan (`planner_failed`), or the eval runner kills the cell at its wall-clock `--timeout`. Time-bounded, not replan-count-bounded.
 
@@ -208,7 +208,7 @@ If sensing returns `clear_but_empty`, the belief state marks `shadow_001` known-
 `run_logger.py` provides:
 
 - **`RunLogger`** -- tees stdout to both the console and a timestamped log file (`logs/run_<timestamp>/run_<timestamp>.log`), with a DEBUG-level file handler and a console handler at the selected verbosity. For `--log-level smart`, the console stream is wrapped in `SmartConsoleFilter` (`smart_filter.py`), which collapses PyBullet/PDDLStream boilerplate into a readable narrative while passing through anything unrecognized.
-- **`report_run_outcome()`** -- classifies the run (success, `planner_failed`, `pick_giveup` (#P1 F2), `drop_failed`, `physics_mismatch`, `all_searched`, `timeout`, ...), prints planning-time statistics, and writes **`timing_summary.json`** -- the metrics artefact consumed by the [Evaluation Framework](Evaluation_Framework). It records the run config, success flag, plan count, sense-action count, per-call planning times, boxel counts and volumes per replan, and init-state fact counts.
+- **`report_run_outcome()`** -- classifies the run (success, `planner_failed`, `pick_giveup` (#P1 F2), `no_plan_while_holding` (2026-08-21), `drop_failed`, `physics_mismatch`, `all_searched`, `timeout`, ...), prints planning-time statistics, and writes **`timing_summary.json`** -- the metrics artefact consumed by the [Evaluation Framework](Evaluation_Framework). It records the run config, success flag, plan count, sense-action count, per-call planning times, boxel counts and volumes per replan, and init-state fact counts.
 
 Each run directory contains the full log, `boxel_data.json`, the exported PDDL problem, and `timing_summary.json`.
 
