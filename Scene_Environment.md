@@ -69,10 +69,10 @@ The constructor connects to PyBullet, sets gravity, calls `_setup_scene()`, init
 
 | Method | Behavior |
 |--------|----------|
-| `get_camera_observation()` | Returns a `CameraObservation`. In GUI mode also renders RGB+depth. |
-| `generate_boxels(visible_objects)` | Produces OBJECT + SHADOW `BoxelData` for visible objects. |
+| `get_camera_observation()` | Returns a `CameraObservation` built from a rendered observation (#P1 step 2): renders RGB + depth + segmentation with `ER_TINY_RENDERER` in **both** GUI and DIRECT mode, runs `perception.detect_objects_from_render()`, and derives boxels from the resulting AABB estimates. GUI mode additionally refreshes the ExampleBrowser panes via a display-only hardware render. |
+| `generate_boxels(est_aabbs)` | Produces OBJECT + SHADOW `BoxelData` from `{name: (aabb_min, aabb_max)}` **perception estimates** (#P1 step 2). An object without an estimate gets no boxel — the structural mechanism that keeps hidden objects out of the planner's world. Iterates in spawn order (boxel order feeds grounding order). |
 | `generate_free_space(known_boxels, visualize=False)` | Dispatches to `FreeSpaceGenerator` (octree) or `UniformGridGenerator` per `use_uniform_grid`. |
-| `oracle_detect_objects(check_occlusion=True)` | Returns `(visible_names, all_poses)` via corner raycasting. |
+| `oracle_detect_objects(check_occlusion=True)` | Returns `(visible_names, all_poses)` via corner raycasting. **Harness ground truth only** since #P1 step 2 — feeds the Phase-1/Phase-4 eval checks and diagnostics, no longer the detection path. |
 | `update_object_positions()` | Syncs `ObjectInfo` poses from live PyBullet state. |
 | `set_uniform_cell_size(cell_size)` | Rebuilds the uniform-grid generator at a new cell size. |
 | `annotate_free_space_surface(free_boxels)` | Tags table-contacting free boxels with `on_surface="table"`. |
@@ -179,30 +179,30 @@ The view matrix is computed with `p.computeViewMatrix(eye, target, up)`; project
 
 ---
 
-## Oracle Object Detection
+## Object Detection (#P1 step 2: rendered perception)
 
-`oracle_detect_objects()` determines which scene objects are visible from the camera using PyBullet raycasting rather than rendered images.
+Since 2026-08-21 the detection path is **sim-grade real perception** (`perception.detect_objects_from_render()`), not the body-id oracle:
 
-### Algorithm
+1. `get_camera_observation()` renders RGB + depth + instance segmentation with `p.getCameraImage(..., ER_TINY_RENDERER)` — the CPU rasterizer works identically on the GUI and DIRECT clients, so GUI twins and headless runs perceive bit-identical pixels (the audit-#56 DIRECT render-skip fast path is retired by design).
+2. For each candidate body id (all scene objects except `plane`/`table`/`robot`) with at least `DETECTION_MIN_PIXELS = 6` segmentation pixels, the depth pixels are unprojected to a world-frame point cloud (canonical OpenGL inverse at pixel centres).
+3. The cloud's AABB gets two **growth-only completion priors** for surfaces a single fixed camera cannot see: *support snap* (a bottom within 2 cm of the table extends down to it) and *square-footprint* (the shorter horizontal axis is extended away from the camera to match the longer one; the deliberately non-square tray is exempt).
+4. Estimates land within ~1.3 mm of `p.getAABB` truth on the probe seeds (`tools/_probe_perception.py`); one observation costs ~180 ms render + ~7 ms detection.
 
-For each object (excluding `"plane"`, `"table"`, `"robot"`):
+An object below the pixel threshold is simply **not detected** — honest partial observability. Undetected objects appear nowhere in the observation, so their ground-truth poses cannot leak into planning through it.
 
-1. Read the object's live AABB with `p.getAABB()`.
-2. Build **8 ray targets** -- the 8 AABB corners.
-3. Cast 8 rays from the camera with `p.rayTestBatch(..., numThreads=0)`.
-4. The object is **visible** if **any** ray's first hit is that object's body ID.
+### Oracle (harness ground truth)
 
-The multi-ray approach handles partial visibility -- an object peeking out from behind an occluder is still detected. The method returns `(visible_objects, object_poses)`; hidden objects are absent from `visible_objects` but remain in `object_poses` for ground-truth queries.
+`oracle_detect_objects()` still exists and still casts 8 corner rays per object (**visible** if any ray's first hit is that object). Since step 2 it serves only the eval harness: the Phase-1 settle sanity check, the Phase-4 hidden/visible split that defines the experiment, the F5 pre-flight's ground-truth target box, and diagnostics. It no longer feeds `get_camera_observation()`.
 
 ---
 
 ## Boxel Generation
 
-`get_camera_observation()` orchestrates perception: it runs `oracle_detect_objects()`, then `generate_boxels()`.
+`get_camera_observation()` orchestrates perception: it renders, runs `perception.detect_objects_from_render()`, then hands the estimated AABBs to `generate_boxels()`.
 
-For each visible object, `generate_boxels()`:
+For each detected object, `generate_boxels()`:
 
-1. Computes the object's AABB and creates an OBJECT `BoxelData`.
+1. Creates an OBJECT `BoxelData` from the **estimated** AABB (#P1 step 2 — no `p.getAABB` here).
 2. Calls `ShadowCalculator` to compute shadow regions.
 3. Marks the object boxel `is_occluder=True` if it produces shadows.
 

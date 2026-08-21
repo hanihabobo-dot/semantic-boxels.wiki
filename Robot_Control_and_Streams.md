@@ -133,6 +133,8 @@ BoxelStreams.sample_grasp(obj_id) -> Generator[Grasp]
 
 Yields top-down grasps at two approach clearances above the boxel center (`_GRASP_Z_OFFSETS = [0.10, 0.06]`, shuffled per call); the orientation points the gripper straight down (`euler_to_quat(0, π, 0)`). The grasp position is `[0, 0, z_offset]` relative to the boxel center. The 0.06 m option was added by #P1 F4: the level-4 stack approach at +0.10 sits at the Panda's reach margin where the 10 mm FK gate rejected every seed deterministically; the lower clearance keeps the wrist out of the camera-to-shadow ray cone (the reverted 2 cm experiment is documented above the constant) while giving the sampler a reachable alternative.
 
+**Altitude gate (2026-08-21):** a z-offset below the object's registry-boxel half-height + 1 cm is never offered — it would park the grasp frame *inside* the block, and the approach swing then clips it with the open fingers (the kin stream cannot catch this because the pick target is `ignored_body`). Observed on seed 0: the 0.06 m offset bound for a 12.6 cm occluder put the grasp point 8 mm below its top and the move knocked the block over. The gate uses **belief geometry** (the perception-estimated boxel); the F4 reach-margin stack case (3-4 cm cubes) still passes, and a pre-sense object without a boxel keeps every offset.
+
 **Pick giveup (#P1 F2):** `BoxelStreams.ungraspable_objects` is a persistent set (one `BoxelStreams` per `PDDLStreamPlanner`, which lives for the episode). After the dispatcher's 3-strike pick counter trips for an object, it is added here and `sample_grasp` yields nothing for it -- the planner can no longer ground a `pick` and either routes around the object or honestly reports no plan (classified `pick_giveup`). Mirrors the audit-#21 sense giveup.
 
 **Limitation:** only top-down grasps are generated -- no lateral, angled, or yaw-varied grasps, so a toppled block whose short axis no longer aligns with the fixed pinch axis stays ungraspable until the #P1 step-(4) shape-aware sampler. See [Known Issues and Roadmap](Known_Issues_and_Roadmap), PA-6.
@@ -150,6 +152,8 @@ BoxelStreams.compute_kin_solution(obj_id, boxel_id, grasp) -> Generator[RobotCon
 ```
 
 It looks up the boxel center, computes the end-effector target `boxel.center + grasp.position`, and runs the 8-seed IK loop. Each successful solution becomes a `RobotConfig` carrying `ignored_body_ids = {grasped object's body ID}` and `grasp_ee_offset = grasp.position`. No collision checking happens here -- `plan_motion()` does it lazily, reading `ignored_body_ids` to exclude the grasped object.
+
+**Pre-IK reach gate (2026-08-21, #P3(c) mitigation):** targets more than **0.80 m** horizontally from the Panda's base are rejected before the IK loop. Free-space placement candidates span the whole table, and each unreachable one used to burn all 8 IK seeds (full refinement each) per adaptive-search escalation round -- a seed-0 plan spent 17 minutes certifying because of candidates up to 1.02 m out. 0.80 m sits above every IK solution ever certified in this setup (the F4 reach-margin stack case is at 0.61 m), so the gate changes wall-clock only, never the reachable plan space. Candidate *generation* is still unbounded -- full placement reach-bounding remains #P3(c).
 
 ### `compute_stack_kin_solution()` (`streams.py`)
 

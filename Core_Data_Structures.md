@@ -23,7 +23,7 @@ This page documents all data structures used throughout the Semantic Boxels syst
 | `position` | `np.ndarray` | World-frame position `[x, y, z]`. |
 | `orientation` | `np.ndarray` | Quaternion `[x, y, z, w]`. |
 | `size` | `np.ndarray` | Full dimensions `[width, height, depth]`. |
-| `is_visible` | `bool` | Whether the object is visible from the camera (set by `oracle_detect_objects()`). |
+| `is_visible` | `bool` | Whether the object is visible from the camera. Written only by `oracle_detect_objects()`, i.e. only when the harness runs its ground-truth checks — since #P1 step 2 the detection path no longer updates it, and no live code reads it. |
 | `is_occluder` | `bool` | Whether this object casts shadows. |
 | `is_tray` | `bool` | Whether this is a fixed-base tray support surface (not pickable). Default `False`; added by audit #49. |
 
@@ -85,16 +85,17 @@ The factory functions `default_scene()`, `mixed_shapes_scene()`, `stack_scene()`
 
 ### CameraObservation (`boxel_types.py`)
 
-A `@dataclass` container for the results of a camera observation cycle. Returned by `BoxelTestEnv.get_camera_observation()`.
+A `@dataclass` container for the results of a camera observation cycle. Returned by `BoxelTestEnv.get_camera_observation()`. Since #P1 step 2 (2026-08-21) **every field is derived from the rendered observation**: undetected (hidden) objects appear nowhere in it, so their ground-truth poses cannot leak into planning through this structure.
 
 | Attribute | Type | Default | Explanation |
 |-----------|------|---------|-------------|
-| `visible_objects` | `List[str]` | required | Names of objects visible from the camera. |
-| `object_poses` | `Dict[str, Tuple[np.ndarray, np.ndarray]]` | required | Maps object names to `(position, orientation)` tuples. |
-| `boxels` | `Optional[List[BoxelData]]` | `None` | Object + shadow boxels generated from this observation. |
-| `rgb_image` | `Optional[np.ndarray]` | `None` | RGB image `(H, W, 3)`. Populated in GUI mode only. |
-| `depth_image` | `Optional[np.ndarray]` | `None` | Depth image `(H, W)` in meters. Populated in GUI mode only. |
-| `point_cloud` | `Optional[np.ndarray]` | `None` | Point cloud `(N, 3)`. Reserved -- not currently populated. |
+| `visible_objects` | `List[str]` | required | Names of objects **detected** in the render (>= 6 segmentation pixels), spawn order. |
+| `object_poses` | `Dict[str, Tuple[np.ndarray, np.ndarray]]` | required | Detected name -> `(estimated AABB-centre position, identity quaternion)`. |
+| `boxels` | `Optional[List[BoxelData]]` | `None` | Object + shadow boxels generated from the AABB estimates. |
+| `rgb_image` | `Optional[np.ndarray]` | `None` | RGB image `(H, W, 3)` from the TinyRenderer detection pass (both modes). |
+| `depth_image` | `Optional[np.ndarray]` | `None` | Depth image `(H, W)` in meters (both modes). |
+| `point_cloud` | `Optional[np.ndarray]` | `None` | Full-frame cloud: reserved, still not populated (per-object clouds live inside detection). |
+| `seg_mask` | `Optional[np.ndarray]` | `None` | Instance segmentation `(H, W)`, pybullet body ids. |
 
 ---
 
@@ -232,7 +233,7 @@ A `@dataclass` representing a grasp pose relative to the boxel being grasped.
 | `orientation` | `np.ndarray` | required | End-effector quaternion `[x, y, z, w]`. Currently always top-down. |
 | `name` | `str` | `""` | Unique label (e.g., `"grasp_red_object_4"`). |
 
-Hashable and compared by `name`. The grasp sampler currently emits a **single** top-down grasp per object, with a Z offset of 0.10 m (`_GRASP_Z_OFFSETS = [0.10]`). See [Robot Control and Streams](Robot_Control_and_Streams).
+Hashable and compared by `name`. The grasp sampler emits top-down grasps at up to two clearances (`_GRASP_Z_OFFSETS = [0.10, 0.06]`), filtered by the 2026-08-21 altitude gate (an offset below the object's boxel half-height + 1 cm is never offered). See [Robot Control and Streams](Robot_Control_and_Streams).
 
 ---
 

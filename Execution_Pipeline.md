@@ -20,7 +20,7 @@ This page documents the end-to-end pipeline. The main entry point `test_full_pip
 
 ### Phase 2: Boxel Calculation
 
-1. `env.get_camera_observation()` produces object + shadow boxels.
+1. `env.get_camera_observation()` renders RGB + depth + segmentation (TinyRenderer, GUI and headless alike), estimates per-object AABBs (`perception.detect_objects_from_render`, #P1 step 2), and produces object + shadow boxels from the estimates.
 2. `env.generate_free_space()` produces free-space boxels (octree or uniform grid).
 3. For the semantic baseline, `merge_free_space_cells()` merges adjacent free cells; the uniform baseline skips this.
 4. `env.annotate_free_space_surface()` tags table-contacting free boxels.
@@ -189,7 +189,7 @@ A typical `--goal holding` run on the default scene (3 occluders, 4 targets):
 
 ### Perception
 
-`oracle_detect_objects()` finds the visible objects; one target is hidden behind an occluder. `generate_boxels()` produces object and shadow boxels; free-space generation and merging yield the free-space cells; the `BoxelRegistry` is assembled.
+The rendered observation detects the visible objects (`perception.detect_objects_from_render`); one target is hidden behind an occluder and shows zero segmentation pixels. `generate_boxels()` produces object and shadow boxels from the AABB estimates; free-space generation and merging yield the free-space cells; the `BoxelRegistry` is assembled.
 
 ### Scenario
 

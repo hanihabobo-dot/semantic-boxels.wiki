@@ -104,11 +104,11 @@ Without a cost bias the planner would sometimes "stack as rescue" -- stacking an
 
 ---
 
-## Oracle Perception
+## Oracle Perception (superseded 2026-08-21, #P1 step 2)
 
-**Decision:** Object detection uses PyBullet ground truth, not a learned detector (§1).
+**Original decision (thesis):** Object detection uses PyBullet ground truth, not a learned detector (§1). `oracle_detect_objects()` casts rays at object AABB corners against ground-truth bodies -- no sensor noise, no perception model -- to isolate the planning contribution from perception error.
 
-`oracle_detect_objects()` casts rays at object AABB corners against ground-truth PyBullet bodies -- there is no sensor noise and no perception model. This is deliberate: it isolates the planning contribution of the thesis from perception error. RGB and depth images are rendered in GUI mode but are not used for detection; point-cloud computation is present but disabled.
+**Superseded for the paper:** detection is now sim-grade real perception — `get_camera_observation()` renders RGB + depth + instance segmentation (`ER_TINY_RENDERER`, both GUI and DIRECT) and `perception.detect_objects_from_render()` estimates per-object AABBs/poses from the segmented depth pixels; planner-facing boxels are built from those estimates. The oracle survives as **harness ground truth only** (Phase-1/Phase-4 eval splits, F5 pre-flight target box, diagnostics). See [Scene Environment](Scene_Environment).
 
 ---
 

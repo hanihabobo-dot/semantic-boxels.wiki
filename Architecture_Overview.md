@@ -110,9 +110,9 @@ flowchart TD
 | Stage | Module | Output |
 |-------|--------|--------|
 | 1. Scene Setup | `boxel_env.py` | PyBullet world with table, robot, occluders, targets |
-| 2. Camera Observation | `boxel_env.py` | View/projection matrices; RGB+depth in GUI mode |
-| 3. Oracle Detection | `boxel_env.py` (`oracle_detect_objects`) | List of visible object names and poses |
-| 4. Object Boxels | `boxel_env.py` (`generate_boxels`) | AABB `BoxelData` per visible object |
+| 2. Camera Observation | `boxel_env.py` | RGB + depth + instance segmentation rendered with `ER_TINY_RENDERER` (GUI **and** DIRECT — #P1 step 2) |
+| 3. Object Detection | `perception.py` (`detect_objects_from_render`) | Per-object AABB/pose **estimates** from segmented depth clouds; the body-id oracle (`oracle_detect_objects`) remains harness ground truth only |
+| 4. Object Boxels | `boxel_env.py` (`generate_boxels`) | AABB `BoxelData` per **detected** object, from the estimates |
 | 5. Shadow Calculation | `shadow_calculator.py` | Shadow AABBs per occluder, split around obstacles |
 | 6. Shadow Boxels | `shadow_calculator.py` | `BoxelData` list with `boxel_type=SHADOW` |
 | 7. Free-Space Discretization | `free_space.py` or `uniform_grid.py` | FREE_SPACE `BoxelData` (octree leaves or grid cells) |
@@ -160,7 +160,7 @@ flowchart TD
 |--------|---------------------|---------|---------------|
 | `test_full_pipeline.py` | `main`, goal builders, physics verifiers | End-to-end pipeline: phases, planning loop, action dispatch, replanning | [Execution Pipeline](Execution_Pipeline) |
 | `execution.py` | `execute_pick`, `execute_place`, `execute_stack`, `handle_sense_action`, `sense_shadow_raycasting`, `compute_shadow_blockers` | Physical action primitives translating PDDL actions to PyBullet motion | [Execution Pipeline](Execution_Pipeline) |
-| `perception.py` | `sense_ray_slices`, `grid_would_hit`, `SENSE_MARGINAL_BLOCKED_FRACTION` | Shared sense-grid geometry (F5): single source of the sense ray endpoints, the pure-geometry findability predicate, and the marginal-blocked tolerance used by both the sense classifier and the blocker census. Pure numpy, no pybullet -- the seed of the #P1 step-(2) perception module. | [Execution Pipeline](Execution_Pipeline) |
+| `perception.py` | `sense_ray_slices`, `grid_would_hit`, `segment_aabb_hit_mask`, `SENSE_MARGINAL_BLOCKED_FRACTION`, `detect_objects_from_render`, `unproject_depth_pixels`, `ObjectDetection` | The #P1 perception module. Shared sense-grid geometry (F5): single source of the sense ray endpoints, the pure-geometry findability predicate, and the marginal-blocked tolerance used by the sense classifier, the blocker census AND the placement-blocking facts. Plus (step 2, 2026-08-21) render-based object detection: depth unprojection, per-segmentation-id point clouds, growth-only AABB completion (support snap + square footprint). Pure numpy, no pybullet — callers render and pass arrays. | [Scene Environment](Scene_Environment) |
 | `belief.py` | `BeliefState` | Pure-Python epistemic state: per-shadow status, moved occluders | [Core Data Structures](Core_Data_Structures) |
 | `run_logger.py` | `RunLogger`, `parse_pipeline_args`, `report_run_outcome` | Timestamped logging, CLI parser, run reporting, `timing_summary.json` | [Execution Pipeline](Execution_Pipeline) |
 | `smart_filter.py` | `SmartConsoleFilter` | Console stream filter for the `smart` log level | [Execution Pipeline](Execution_Pipeline) |
