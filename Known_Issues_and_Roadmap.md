@@ -49,9 +49,9 @@ These items are recorded in `archive/CODEBASE_AUDIT_DEFERRED.txt` -- acknowledge
 | #2 | Full convex-merge condition (identical visibility, observability, ordering) | Convex face-merge only is accepted. |
 | #14 | Dense visibility lattice for the oracle detector | Works but roughly triples planning time; kept on a branch for analysis. |
 | #42 | Logged execution collisions do not trigger a replan | Accepted runtime policy. |
-| #47 | Re-grounding planner view-blocker atoms after repeated blocked sensing | Out of scope; the log-only behaviour is the accepted correctness level. |
+| #47 | Re-grounding planner view-blocker atoms after repeated blocked sensing | **Fixed 2026-08-20 (#P1 F2):** `blocks_view_at` is now keyed to the occluder's current boxel, so `blocks_view` re-derives after relocations; the 3-strike giveup remains only as a bound for physically unclearable shadows. |
 | #50 | Planner performance investigation | Read-only profiling deliverable (`AUDIT_50_SWEEP.md`); deferred. |
-| #51 | Stale shadow blocker from the parent-relationship fallback | Fix attempted on a branch and reverted. |
+| #51 | Stale shadow blocker from the parent-relationship fallback | Largely superseded 2026-08-20: the load-bearing staleness was the self-keyed `blocks_view_at` binding, fixed by #P1 F2; the parent-relationship fallback itself remains. |
 | #56 | Dead computation (point cloud, depth buffer, neighbor computation) | Preserved per codebase policy. |
 | #57 | Registry as the single owner of cube geometry | Architectural cleanup; no correctness bug. |
 | #59 | Scaled-up find-and-stack with a size-compatibility predicate | Very low priority. |

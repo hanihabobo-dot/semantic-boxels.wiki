@@ -42,7 +42,7 @@ belief = BeliefState(shadows, target_name)
 planner = PDDLStreamPlanner(...)
 current_config = planner.home_config
 
-while not loop_done() and plan_count < max_replans:
+while not loop_done():
     if registry.dirty:
         reboxelize_free_space(...)
     env.sync_to_plan_client(held_body_id=held_body_id)
@@ -52,13 +52,7 @@ while not loop_done() and plan_count < max_replans:
 
 Each iteration: re-boxelizes a dirty registry, mirrors the scene into the plan client, calls `planner.plan()`, and dispatches the plan action-by-action. If `planner.plan()` returns `None` while the robot is holding something, an audit-#58 safety net releases the object and retries.
 
-**Max-replans budget** (depends on goal):
-
-| Goal | Formula |
-|------|---------|
-| `holding` | `4 * len(shadows) + 1` |
-| `stack` | `2 * stack_height + 3` |
-| `find-and-tray-stack` | `4 * len(shadows) + 2 * len(stack_targets) + 3` |
+**Termination** (audit #107 removed the per-episode replan cap): the loop ends when the goal is met, a give-up fires (3 failed drop retries -> `drop_failed`; per-shadow 3-strike `still_blocked` -> `all_searched` once every shadow is observed-empty or given up; per-object 3-strike pick failures withdrawing objects from the grasp stream -> `pick_giveup` when no plan remains, #P1 F2), the planner returns no plan (`planner_failed`), or the eval runner kills the cell at its wall-clock `--timeout`. Time-bounded, not replan-count-bounded.
 
 ### Phase 6: Results and Cleanup
 
@@ -94,20 +88,20 @@ Dispatched to `handle_sense_action()` in `execution.py`. See **Sensing** below.
 
 ### pick
 
-`execute_pick()` runs a choreographed sequence: move to an approach pose, lower to a contact height (the cube's top minus a 5 mm grasp margin), close the gripper toward a target 3 mm **inside** the object surface so the finger motors keep pressing at the 40 N budget, and verify the grip: both finger pads must be in contact with the object, otherwise the gripper reopens and the handler returns `None` for a replan (#P1, 2026-08-20 -- the former `p.createConstraint(JOINT_FIXED)` weld is removed; pad friction alone carries the object). A post-action lift follows the verified grasp. The held body ID and final config are returned; IK failure likewise returns `None`.
+`execute_pick()` runs a choreographed sequence: move to an approach pose, lower to a contact height (the cube's top minus a 5 mm grasp margin), close the gripper toward a target 3 mm **inside** the object surface so the finger motors keep pressing at the 40 N budget, and verify the grip (#P1, 2026-08-20 -- the former `p.createConstraint(JOINT_FIXED)` weld is removed; pad friction alone carries the object): both finger pads must be in contact with the object **and** each finger's aperture must sit within ~6 mm of the object's half-width (F1 -- fingertips standing on the object top satisfy the link-identity check alone). After the post-action lift, pad contact is **re-verified** (F1): a phantom hold, close-then-eject, or slip-on-lift separates here and aborts to a replan. On any verification failure the gripper reopens and the handler returns `None`. The dispatcher keeps a per-object **3-strike counter** over failed picks (F2): the third strike marks the object ungraspable at the stream layer (see [Robot Control and Streams](Robot_Control_and_Streams)) so replans stop regenerating the identical doomed attempt; a later successful pick clears the counter.
 
 ### place
 
-`execute_place()` moves to an approach pose, lowers to the release height, opens the gripper through the finger motors (no teleport, no constraint -- #P1), runs the drop-verification gate, and applies a post-action lift. The audit-#85 15 mm pre-release lift was removed with the weld: the friction grasp holds the cube flat between both pads (pick tilt <= ~1.6 deg observed), so the tilted-corner wedge that motivated it is gone. On success it calls `registry.update_after_place()`, recomputes shadow blockers, and records the relocation in the belief state.
+`execute_place()` first asserts the held object is actually between both finger pads (F1 entry assert -- a transport slip or residual phantom hold raises `EmptyHandError`, which gets its **own** dispatcher path: open gripper, clear held state, refresh object boxels, replan; the audit-#79 `fingers_open` classifier would misfile it as an IK failure). Transit losses have their own per-object 3-strike counter feeding the same giveup as pick failures (review fix -- pick success resets the pick counter, so without this a pick-slip-replan cycle was unbounded); a delivered place or stack clears it. It then moves to an approach pose, lowers to the release height, opens the gripper through the finger motors (no teleport, no constraint -- #P1), runs the drop-verification gate, and applies a post-action lift. The audit-#85 15 mm pre-release lift was removed with the weld: the friction grasp holds the cube flat between both pads (pick tilt <= ~1.6 deg observed), so the tilted-corner wedge that motivated it is gone. On success it calls `registry.update_after_place()`, retires the placed caster's stale shadows when no search is active (F4 -- see [Spatial Reasoning](Spatial_Reasoning)), recomputes shadow blockers, and records the relocation in the belief state.
 
 ### stack
 
-`execute_stack()` is like `place` but the contact height is the support object's live AABB top plus the held object's half-height, and the XY target is the support's center. On success the `on` relation is recorded only after `_verify_cube_on()` confirms it physically (audit #40).
+`execute_stack()` is like `place` (including the F1 `EmptyHandError` entry assert) but the contact height is the support object's live AABB top plus the held object's half-height, and the XY target is the support's center. If the contact IK fails from the plan-config seed (which can be stale in a multi-step stack), it retries once from `REST_POSES` before aborting (F4); the retry is accepted only if it stays within 0.9 rad of the arm's current pose on every joint (review fix -- a different IK branch would mean an unplanned, collision-unchecked sweep with the cube in hand). On success the stacked caster's stale shadows are retired when no search is active (F4), and the `on` relation is recorded only after `_verify_cube_on()` confirms it physically (audit #40).
 
 ### Post-Action Lift and Drop Verification
 
 - **`_apply_post_action_lift()`** raises the end-effector ~0.10 m after pick, place, and stack. It is a workaround for motion-planning fragility and is invisible to the planner (audit #36).
-- **`_release_and_verify_drop()`** is a 4-signal gate (audit #80, up to 3 attempts) confirming a release succeeded: (i) both fingers physically reached max open (>= 0.038 m -- the #P1 analog of the old constraint-gone probe), (ii) the cube's bottom is within 2 cm of the expected support height, (iii) lateral drift is under 1 mm across 20 settle steps, and (iv) there are zero contacts between the released object and any robot link.
+- **`_release_and_verify_drop()`** is a 5-signal gate (audit #80 + #P1 F2, up to 3 attempts) confirming a release succeeded: (i) both fingers physically reached max open (>= 0.038 m -- the #P1 analog of the old constraint-gone probe), (ii) the cube's bottom is within 2 cm of the expected support height, (iii) lateral drift is under 1 mm across 20 settle steps, (iv) there are zero contacts between the released object and any robot link, and (v) the cube's tilt is <= 20 deg (F2 -- a topple-on-release used to pass "verify ok"; genuine landings measure <= ~2 deg). Gate (ii) only applies when the caller predicts a support height (tray stacks pass `None` -- the cube settles inside the cavity); gate (v) is opt-in via `enforce_tilt`, set by planned place and stack (including tray stacks) but not by the emergency-drop path, which tolerates sideways landings.
 
 ---
 
@@ -128,7 +122,7 @@ The outcome is one of four:
 | Outcome | Condition | Effect |
 |---------|-----------|--------|
 | `found_target` | Any ray hits the target's body ID | Mark the shadow `'found'`; proceed to retrieve the target. |
-| `still_blocked` | Rays hit an occluder or the robot, none hit the target | Increment a blocked counter; replan. After 3 strikes the shadow is marked empty (audit #21). |
+| `still_blocked` | Rays hit an occluder or the robot, none hit the target | Increment a blocked counter; replan. After 3 strikes the shadow is marked empty (audit #21). Since #P1 F2 re-keyed `blocks_view_at` to the occluder's *current* boxel, the planner no longer walks into doomed senses after a relocation -- the 3-strike giveup remains only as a bound for shadows that stay physically unclearable. |
 | `contains_nontarget` | A non-target body is detected in the shadow | Register the discovered body as a new occluder/shadow; mark this shadow empty; replan. |
 | `clear_but_empty` | The shadow is clear but contains nothing | Mark the shadow `'not_here'`; replan. |
 
@@ -214,7 +208,7 @@ If sensing returns `clear_but_empty`, the belief state marks `shadow_001` known-
 `run_logger.py` provides:
 
 - **`RunLogger`** -- tees stdout to both the console and a timestamped log file (`logs/run_<timestamp>/run_<timestamp>.log`), with a DEBUG-level file handler and a console handler at the selected verbosity. For `--log-level smart`, the console stream is wrapped in `SmartConsoleFilter` (`smart_filter.py`), which collapses PyBullet/PDDLStream boilerplate into a readable narrative while passing through anything unrecognized.
-- **`report_run_outcome()`** -- classifies the run (success, `planner_failed`, `drop_failed`, `physics_mismatch`, `replan_limit`, ...), prints planning-time statistics, and writes **`timing_summary.json`** -- the metrics artefact consumed by the [Evaluation Framework](Evaluation_Framework). It records the run config, success flag, plan count, sense-action count, per-call planning times, boxel counts and volumes per replan, and init-state fact counts.
+- **`report_run_outcome()`** -- classifies the run (success, `planner_failed`, `pick_giveup` (#P1 F2), `drop_failed`, `physics_mismatch`, `all_searched`, `timeout`, ...), prints planning-time statistics, and writes **`timing_summary.json`** -- the metrics artefact consumed by the [Evaluation Framework](Evaluation_Framework). It records the run config, success flag, plan count, sense-action count, per-call planning times, boxel counts and volumes per replan, and init-state fact counts.
 
 Each run directory contains the full log, `boxel_data.json`, the exported PDDL problem, and `timing_summary.json`.
 

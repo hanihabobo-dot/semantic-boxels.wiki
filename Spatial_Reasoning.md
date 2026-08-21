@@ -29,19 +29,23 @@ flowchart TD
     G --> H["Shadow Boxels"]
 ```
 
-**Step 1 -- Back-corner identification.** For each of the 8 object AABB corners, compute the dot product of `(corner - center)` with the camera-to-object direction. Corners with a strictly positive dot product face away from the camera and are kept. If none qualify, all 8 corners are used.
+**Step 1 -- Back-corner identification.** For each of the 8 object AABB corners, compute the dot product of `(corner - center)` with the camera-to-object direction **projected into the horizontal plane** (#P1 F3, 2026-08-20: the Z component is zeroed before normalising). The shadow model is 2.5-D -- ray hits always resolve onto the table and the shadow's height is an overestimate -- so "back" means "away from the camera across the table", never "down". With the full 3-D direction, a tall narrow occluder close to the camera had its downward component dominate: all four *bottom* corners passed the test, the hit points collapsed onto the occluder's own footprint, and the subtraction in Step 4 inverted the shadow to negative extent (a target hidden there was structurally unfindable because `test_boxel_fits` never holds on negative extents). Corners with a strictly positive dot product are kept; if none qualify, all 8 corners are used. A near-zero horizontal distance (object directly under the camera) falls back to the full 3-D direction.
 
 **Step 2 -- Ray casting.** From each back corner, cast a ray away from the camera, extended by `max_dist = 5.0` m. `p.rayTestBatch(..., numThreads=0)` is used (audit #69).
 
 **Step 3 -- Hit-point collection.** Hit points are clamped to `table_x_range`, `table_y_range`, and floored to the table Z. Rays that miss are projected analytically onto the table plane.
 
-**Step 4 -- Initial AABB and occluder subtraction.** A bounding box is built from the hit points and the object's back face; its top is forced at least as high as the object. The occluder itself is then subtracted by shifting the shadow's near face to the occluder's far face along the dominant shadow-direction axis.
+**Step 4 -- Initial AABB and occluder subtraction.** A bounding box is built from the hit points and the object's back face; its top is forced at least as high as the object. The occluder itself is then subtracted by shifting the shadow's near face to the occluder's far face along the dominant shadow-direction axis. The dominant axis is chosen **in the horizontal plane only** (#P1 F3: the mean-hit-point direction has its Z component zeroed before `argmax`), so the subtraction always trims a lateral side -- the pre-F3 code could pick the Z axis and clamp the shadow's top down to the occluder's own base, producing the inverted-sliver bug described in Step 1. The same horizontal direction feeds `_is_downstream()`.
 
 **Step 5 -- Two-slab lateral tightening (audit #72).** The shadow is split at its depth midpoint into a **near slab** (adjacent to the occluder) and a **far slab**. The near slab is clamped laterally to the occluder's own perpendicular extent; the far slab keeps the full hit-point spread. This removes lateral overhang where the shadow is geometrically wider than the occluder near it.
 
 **Step 6 -- Obstacle splitting.** For every other object that intersects a shadow fragment, `_subtract_aabb()` carves the obstacle out (see below).
 
-**Step 7 -- Degenerate filtering.** Fragments with any half-extent at or below `MIN_EXTENT = 0.001` m are discarded.
+**Step 7 -- Degenerate filtering.** Fragments with any half-extent at or below `MIN_EXTENT = 0.001` m are discarded. The single-AABB path (no overhang collision, so Step 5's carve is skipped) has its own degenerate-extent guard (#P1 F3): an inverted or zero-extent AABB is never registered, and tripping the guard prints a loud warning because after the horizontal-plane fixes it should be unreachable -- a fired guard means the occlusion model silently lost a region.
+
+### Shadow Lifecycle (#P1 F4)
+
+Shadows are removed by `sense` actions (observed empty, or superseded by discovery cleanup) and -- since #P1 F4 -- by `retire_cast_shadows()` (`execution.py`) when their **caster** is stacked, placed, or emergency-dropped *while no search is active* (`--goal stack`, or the target already found). The gate matters: during a search, the unsensed shadow of a relocated occluder is the knowledge frontier the planner senses next; retiring it would make a hidden target structurally unfindable. Retirement removes the shadow from the registry, the GUI overlay, the `shadows` list, `shadow_occluder_map`, and `boxel_centers`, and marks the registry dirty so the next re-boxelization frees the region. Before F4, stack runs (which never sense) accumulated every spawn-time shadow for the whole episode.
 
 ### AABB Subtraction (`_subtract_aabb`)
 

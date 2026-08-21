@@ -43,10 +43,11 @@ solve_ik(robot_id, target_pos, target_orn=None, physics_client=0, seed=None) -> 
 1. Save the robot's current arm joint state.
 2. Reset arm joints to `seed` (or `REST_POSES` if `seed is None`) for a consistent IK seed.
 3. Call `p.calculateInverseKinematics()` with null-space parameters (`lowerLimits`, `upperLimits`, `jointRanges`, `restPoses`), `maxNumIterations=100`, `residualThreshold=1e-4`.
-4. Validate the result against joint limits with a 0.1 rad tolerance margin; clip and return the 7-element joint list, or `None` on failure.
-5. Restore the original joint state.
+4. Validate the result against joint limits with a 0.1 rad tolerance margin; clip.
+5. **FK-verify with refinement** (#P1, extended by F4 2026-08-20): set the candidate joints, read the end-effector pose with `computeForwardKinematics=True`, and accept only solutions within **10 mm** of the Cartesian target. If the candidate misses the gate, re-invoke the solver seeded from its own output (up to 2 refinement rounds) before rejecting -- PyBullet's iterative IK routinely stalls 15-25 mm short near the workspace boundary (the level-4 stack approach), and restarts recover convergence when the pose is actually reachable.
+6. Restore the original joint state; return the 7-element joint list, or `None` on failure.
 
-The default orientation is gripper-straight-down (`p.getQuaternionFromEuler([0, π, 0])`). The call is wrapped in a `RenderingLock`.
+The default orientation is gripper-straight-down (`p.getQuaternionFromEuler([0, π, 0])`). The call is wrapped in a `RenderingLock`. The stream-side `_pybullet_ik()` (`streams.py`) applies the identical gate-plus-refinement so planning certifies at execution standard.
 
 ### Multi-Seed IK in Streams
 
@@ -130,9 +131,11 @@ The PDDLStream stream generator for grasp poses.
 BoxelStreams.sample_grasp(obj_id) -> Generator[Grasp]
 ```
 
-Currently yields a **single** top-down grasp per object. The Z offset is `0.10` m above the boxel center (`_GRASP_Z_OFFSETS = [0.10]`); the orientation points the gripper straight down (`euler_to_quat(0, π, 0)`). The grasp position is `[0, 0, z_offset]` relative to the boxel center.
+Yields top-down grasps at two approach clearances above the boxel center (`_GRASP_Z_OFFSETS = [0.10, 0.06]`, shuffled per call); the orientation points the gripper straight down (`euler_to_quat(0, π, 0)`). The grasp position is `[0, 0, z_offset]` relative to the boxel center. The 0.06 m option was added by #P1 F4: the level-4 stack approach at +0.10 sits at the Panda's reach margin where the 10 mm FK gate rejected every seed deterministically; the lower clearance keeps the wrist out of the camera-to-shadow ray cone (the reverted 2 cm experiment is documented above the constant) while giving the sampler a reachable alternative.
 
-**Limitation:** only top-down grasps are generated -- no lateral or angled grasps. This restricts the system to tabletop scenarios where objects are accessible from above. See [Known Issues and Roadmap](Known_Issues_and_Roadmap), PA-6.
+**Pick giveup (#P1 F2):** `BoxelStreams.ungraspable_objects` is a persistent set (one `BoxelStreams` per `PDDLStreamPlanner`, which lives for the episode). After the dispatcher's 3-strike pick counter trips for an object, it is added here and `sample_grasp` yields nothing for it -- the planner can no longer ground a `pick` and either routes around the object or honestly reports no plan (classified `pick_giveup`). Mirrors the audit-#21 sense giveup.
+
+**Limitation:** only top-down grasps are generated -- no lateral, angled, or yaw-varied grasps, so a toppled block whose short axis no longer aligns with the fixed pinch axis stays ungraspable until the #P1 step-(4) shape-aware sampler. See [Known Issues and Roadmap](Known_Issues_and_Roadmap), PA-6.
 
 ---
 
@@ -195,7 +198,7 @@ Control the parallel-jaw gripper.
 | `open_gripper()` | 160 steps of `POSITION_CONTROL` toward 0.04 m per finger (force 200); prints a stall warning if either finger ends short of 0.038 m | Motor-driven release (#P1, 2026-08-20). The audit-#81 teleport existed because the weld pinned the object between the pads and the motors lost that fight; with the weld gone the pads withdraw normal to the contact faces and plain position control reaches max. |
 | `close_gripper(robot_id, gui=False, target_finger_pos=0.01, force=40)` | 60 steps of `POSITION_CONTROL` toward `target_finger_pos` per finger | #P1: now the load path. `execute_pick` passes `cube_half_width - 3 mm`; the pads stop at the surface and keep pressing at up to 40 N. Motor targets persist across simulation steps, so the squeeze stays active through transport, and pad friction (`lateralFriction` 1.2, set at robot load) carries the object. |
 
-The Panda's maximum finger opening is 0.08 m (0.04 m per finger). Since #P1 the grip is a genuine friction pinch verified by contact (both pads must touch, else `execute_pick` reopens and replans); `solve_ik()` additionally FK-verifies every solution and rejects poses more than 10 mm from the Cartesian target, as does the stream-side `_pybullet_ik()` -- see [Design Decisions](Design_Decisions).
+The Panda's maximum finger opening is 0.08 m (0.04 m per finger). The fingers **spawn closed** (`panda.urdf` prismatic joints have `lower=0.0` and `loadURDF` zeroes every joint), so `_setup_scene` resets them to 0.04 on both clients right after robot load (#P1 F1, 2026-08-20) -- without this, the episode's first descent ground the closed fingertips into the object top and grip verification passed on a phantom hold. Since #P1 the grip is a genuine friction pinch verified by contact **and aperture**: both pads must touch *and* each finger must sit within ~6 mm of the object's half-width (F1 -- link identity alone cannot distinguish a pinch from fingertips standing on the object top), else `execute_pick` reopens and replans. `solve_ik()` additionally FK-verifies every solution and rejects poses more than 10 mm from the Cartesian target (with F4's self-seeded refinement), as does the stream-side `_pybullet_ik()` -- see [Design Decisions](Design_Decisions).
 
 ---
 
