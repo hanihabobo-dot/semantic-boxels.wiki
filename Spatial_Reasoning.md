@@ -43,9 +43,9 @@ flowchart TD
 
 **Step 7 -- Degenerate filtering.** Fragments with any half-extent at or below `MIN_EXTENT = 0.001` m are discarded. The single-AABB path (no overhang collision, so Step 5's carve is skipped) has its own degenerate-extent guard (#P1 F3): an inverted or zero-extent AABB is never registered, and tripping the guard prints a loud warning because after the horizontal-plane fixes it should be unreachable -- a fired guard means the occlusion model silently lost a region.
 
-### Shadow Lifecycle (#P1 F4)
+### Shadow Lifecycle
 
-Shadows are removed by `sense` actions (observed empty, or superseded by discovery cleanup; a `clear_but_empty` sense also batch-removes the caster's sibling fragments that re-cast as observably empty, 2026-08-21) and -- since #P1 F4 -- by `retire_cast_shadows()` (`execution.py`) when their **caster** is stacked, placed, or emergency-dropped *while no search is active* (`--goal stack`, or the target already found). The gate matters: during a search, the unsensed shadow of a relocated occluder is the knowledge frontier the planner senses next; retiring it would make a hidden target structurally unfindable. Retirement removes the shadow from the registry, the GUI overlay, the `shadows` list, `shadow_occluder_map`, and `boxel_centers`, and marks the registry dirty so the next re-boxelization frees the region. Before F4, stack runs (which never sense) accumulated every spawn-time shadow for the whole episode.
+Shadows are removed **only by `sense` observations**: a `clear_but_empty` outcome removes the sensed fragment and batch-removes the caster's sibling fragments that re-cast as observably empty (2026-08-21), and the discovery cleanup supersedes a re-registered object's old shadows. The sense classifier tolerates up to 5% marginally blocked rays (2026-08-21): P1's tall occluders and F3's full-size fragments made 1-3% single-ray grazes routine, and any hit used to veto the observation, so shadows never cleared. Genuine blockages measure 12-100% and still return `still_blocked`. A caster-relocation retirement mechanism (`retire_cast_shadows`, F4) existed briefly on 2026-08-20/21 and was removed by user decision -- stack-goal runs, which never sense, keep their spawn-time shadows for the whole episode (accepted).
 
 ### AABB Subtraction (`_subtract_aabb`)
 
