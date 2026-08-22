@@ -72,7 +72,7 @@ is_config_collision_free(
 **Algorithm:**
 
 1. Save the robot's joint state; set arm joints to the query configuration.
-2. Optionally reposition held bodies to the end-effector pose (using `held_body_ee_offset`).
+2. Optionally reposition held bodies to `ee_pos - held_body_ee_offset` in the **world frame** (the inverse of `compute_kin`'s `target = centre + grasp.position`), keeping each body's own orientation (#P1 F10, 2026-08-22 -- previously the cargo was teleported to the raw EE pose: checked ~10 cm above its true carried height with the flange quaternion, which made a 13 cm block hanging under the hand invisible to RRT validation, the run 20-17-18 swept-through-green mechanism).
 3. Call `p.performCollisionDetection()` and `p.getContactPoints(bodyA=robot_id)`.
 4. Filter out: known self-contact pairs (`_PANDA_IGNORED_SELF_PAIRS`), base-link/ground contacts, contacts with `ignored_bodies`, and -- if `allow_gripper_collisions=True` -- gripper-link contacts.
 5. Also check held bodies against the environment.
