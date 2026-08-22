@@ -188,10 +188,15 @@ A reference-counted context manager that disables PyBullet rendering during plan
 Moves the robot arm to a target configuration using position control with physics simulation.
 
 ```python
-move_robot_smooth(robot_id, target_joints, gui=False, steps=60)
+move_robot_smooth(robot_id, target_joints, gui=False, steps=60,
+                  settle=False, velocity_bounded=True)
 ```
 
-It linearly interpolates from the current joint state to `target_joints` over `steps` steps (default `60`; the execution dispatcher calls it with `steps=30` for trajectory waypoints), driving all 7 arm joints with `p.setJointMotorControl2(POSITION_CONTROL, force=240)` and stepping the simulation. If `gui=True`, a short sleep is added for visual smoothness.
+It linearly interpolates from the current joint state to `target_joints`, driving all 7 arm joints with `p.setJointMotorControl2(POSITION_CONTROL, force=240)` and stepping the simulation. If `gui=True`, a short sleep is added for visual smoothness.
+
+**`steps` is a floor, not a schedule** (#P1 F14, 2026-08-22). Callers pass a nominal count (default `60`; the execution dispatcher passes `steps=30` for trajectory waypoints), and the function stretches the interpolation until no joint is commanded faster than its datasheet velocity — `JOINT_VELOCITY_LIMITS` (2.175 rad/s for joints 1-4, 2.610 for the wrist) against the default 1/240 s timestep — clamped at `MAX_INTERP_STEPS = 1200`. Short hops keep exactly the caller's count, so contact descents and every other call site are unchanged; stretched hops are disclosed at DEBUG with an `[F14]` tag.
+
+This bound exists because a *fixed* step count per waypoint pair is independent of how far that pair reaches. `_smooth_path` splices several `RRT_STEP_SIZE`-bounded (0.2 rad) tree edges into one straight edge, certified by `is_path_collision_free`, which checks 8 samples for collisions and never bounds the edge's joint-space length. A transit that smoothed "8 wps -> 3 wps" handed the executor a 1.15 rad hop, which `steps=30` ran at 9.2 rad/s — 4.2x joint 2's limit. `POSITION_CONTROL` has no `maxVelocity` set anywhere in this path, so the arm swung hard enough to break a friction grasp and throw the carried block off the table. Ordinary linear moves hit the same class on their first hop (17.7 rad/s measured), which is why the bound lives in the executor rather than in the smoother.
 
 An **endpoint convergence hold** (#P1, 2026-08-20) follows the stream: the final target is held under position control until all joints are within 2 mrad or a 120-step cap expires. Streamed interpolation could undershoot the final pose by 10-20 mm of EE travel at awkward postures -- harmless for transit under the weld, but fatal for a friction grasp that needs lateral centering inside the ~10 mm descent clearance.
 
