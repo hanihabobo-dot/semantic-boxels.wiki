@@ -137,6 +137,8 @@ planner.plan(
 
 The method calls `create_problem()`, optionally exports a debug PDDL file, then invokes PDDLStream's `solve()` with `algorithm='adaptive'` (which iteratively raises the stream-evaluation budget). The solution is converted into a list of action tuples `(action_name, (arg1, arg2, ...))`, or `None` on failure.
 
+**Binding-death disclosure** (#P1 F7, 2026-08-22): `solve()` runs through a stdout tee (`_StdoutTee`) because pddlstream *prints* its per-round skeleton lines and the final `Summary: {... skeletons: N, sample_time: S ...}` but returns only `(plan, cost, certificate)` -- and patching the sibling `../pddlstream_lib` checkout would be an untracked library divergence. On a no-plan where the summary reports `skeletons > 0`, `plan()` prints `[F7-diag]` (skeleton count, `sample_time`, the last skeleton line) and stashes `last_no_plan_binding_death`; the replan loop then classifies the episode as `exit_reason="no_plan_binding_death"` instead of the generic `planner_failed` (a goal-critical pick giveup still takes precedence), and the audit-#58 disposal path discloses it too. This is the "silent re-pick stream-binding no-plan" class -- FastDownward finds action skeletons (typically containing a re-pick of an already-relocated occluder) but the skeleton queue never invokes the re-pick kin streams and idles at `sample_time` near zero. The root cause lives in pddlstream's skeleton-queue scheduling and remains a #P2 item; see the F7 entry in `PAPER_AUDIT.txt` for the narrowed suspect list.
+
 ### Planning Output
 
 A successful plan is a sequence of actions, for example:
