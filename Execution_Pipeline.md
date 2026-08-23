@@ -33,9 +33,11 @@ A `BoxelRegistry` is built from all boxels (objects, shadows, merged free space)
 
 The goal is constructed based on `--goal` (see **Goal Modes** below). `oracle_detect_objects()` identifies hidden targets; `compute_shadow_blockers()` builds the `shadow_occluder_map`. The classification names the fragment the shared sense grid can actually hit (`perception.grid_would_hit`, F5), so the "ORACLE: Actually hidden in ..." line always points at a fragment whose sense can really find the target.
 
-### Pre-flight (seed-retry layer, before `main()`)
+### Pre-flight (before `main()`; seed retry REMOVED 2026-08-23)
 
-Before the real (possibly GUI) run starts, a headless DIRECT probe constructs the exact scene and vets it; retryable failures re-roll the seed (up to 10x under `--seed-retry` or an auto-drawn seed; an explicit pinned seed fails loud). Checks, in order: scene constructibility ("Could not place", reach-disk asserts), the find-and-tray-stack role split (>= 1 visible and >= 1 hidden target), and the **F5 sensable guarantee** (2026-08-21): every oracle-hidden target must sit inside a final F3 shadow fragment that `perception.grid_would_hit()` confirms the sense ray grid would hit -- the predicate consumes the identical endpoint list the live sense casts, so the spawn-time promise "this target is findable by sensing" and the physical sense cannot disagree. Camera-ray occlusion alone is not enough: the fragment carve can leave a camera-hidden target outside every fragment (observed on seed 999), and sense is the only mid-episode discovery mechanism, so such episodes are structurally unwinnable at spawn.
+Before the real (possibly GUI) run starts, a headless DIRECT probe constructs the exact scene and vets it. Checks, in order: scene constructibility ("Could not place", reach-disk asserts), the find-and-tray-stack role split (>= 1 visible and >= 1 hidden target), and the **F5 sensable guarantee** (2026-08-21): every oracle-hidden target must sit inside a final F3 shadow fragment that `perception.grid_would_hit()` confirms the sense ray grid would hit -- the predicate consumes the identical endpoint list the live sense casts, so the spawn-time promise "this target is findable by sensing" and the physical sense cannot disagree. Camera-ray occlusion alone is not enough: the fragment carve can leave a camera-hidden target outside every fragment (observed on seed 999), and sense is the only mid-episode discovery mechanism, so such episodes are structurally unwinnable at spawn.
+
+**Seed retry was removed entirely on 2026-08-23 (user directive).** There is no re-roll of any kind -- no `--seed-retry` flag, no auto-seed re-roll. A pre-flight rejection prints `[pre-flight] seed N rejected: ...` and aborts loudly before any GUI opens; the seed on the command line is always the seed that ran. Eval sweeps therefore need pre-vetted seed corpora (or must count such cells as scene failures). For inspection, `--allow-unwinnable` downgrades the *classification* rejections (F5 sensable, role split) to loud warnings and runs the episode anyway -- e.g. to confirm in the GUI that a rejected seed is truly unwinnable; construction failures still abort, and the flag is never used in evals.
 
 ### Phase 5: Planning Loop
 
@@ -172,7 +174,7 @@ The argument parser lives in `run_logger.py` (`parse_pipeline_args`).
 | `--n-objects` | int | `3` | Cube count for the stack scene. |
 | `--stack-height` | int | `2` | Tower height for `--goal stack`. |
 | `--seed` | int | `0` | Random seed for procedural scenes. |
-| `--seed-retry` | flag | off | Allow the placement-retry layer to re-roll an explicit seed deterministically. |
+| `--allow-unwinnable` | flag | off | Inspection mode: downgrade pre-flight classification rejections to warnings and run anyway (never in evals). `--seed-retry` was removed 2026-08-23. |
 | `--baseline` | `semantic`/`uniform` | `semantic` | Free-space discretization. |
 | `--uniform-cell-size` | float | `0.05` | Uniform-grid cell edge length (with `--baseline uniform`). |
 | `--min-boxel-size` | float | `None` | Minimum semantic octree leaf size (audit #77); unset uses the auto-cell floor. |
