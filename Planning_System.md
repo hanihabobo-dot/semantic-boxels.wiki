@@ -132,6 +132,7 @@ planner.plan(
 | `moved_occluders` | Maps relocated occluder IDs to destination boxel IDs. |
 | `max_time` | Per-call PDDLStream time budget. The pipeline passes the `--max-plan-time` value (default `1800` s); the method's own default is `30.0` s. |
 | `unit_costs` | When `True`, overrides domain action costs (`stack=2`, others `1`) with uniform cost `1`. |
+| `planner` | FastDownward search configuration (a PDDLStream `SEARCH_OPTIONS` name) used for every action-plan search inside the adaptive algorithm; CLI `--planner`. Default `ff-astar1` (2026-09-18, audit F30): eager A* with the FF heuristic and preferred operators at weight 1, `f = g + h`, so the domain's action costs order the plans. PDDLStream's own default `ff-astar2` doubles the heuristic (`f = g + 2h`) and returned a 10-action plan that placed the same object twice while a 7-action plan existed. Neither is cost-optimal (FF is inadmissible and `success_cost` stays infinite, so the first plan under the bound is returned); `dijkstra` is optimal and blind. |
 | `held_obj` | If set, the planner starts from `(holding held_obj)` instead of `(handempty)` (audit #58). |
 | `on_relations`, `stackable_objects`, `visible_target_locations`, `observed_clear_regions` | Stacking and observation state threaded into `_build_init()`. |
 
