@@ -35,11 +35,11 @@ flowchart TD
 
 **Step 3 -- Hit-point collection.** Hit points are clamped to `table_x_range`, `table_y_range`, and floored to the table Z. Rays that miss are projected analytically onto the table plane.
 
-**Step 4 -- Initial AABB and occluder subtraction.** A bounding box is built from the hit points and the object's back face; its top is forced at least as high as the object. The occluder itself is then subtracted by shifting the shadow's near face to the occluder's far face along the dominant shadow-direction axis. The dominant axis is chosen **in the horizontal plane only** (#P1 F3: the mean-hit-point direction has its Z component zeroed before `argmax`), so the subtraction always trims a lateral side -- the pre-F3 code could pick the Z axis and clamp the shadow's top down to the occluder's own base, producing the inverted-sliver bug described in Step 1. The same horizontal direction feeds `_is_downstream()`.
+**Step 4 -- Initial AABB and occluder subtraction.** A bounding box is built from the hit points and the object's back face; its top is forced at least as high as the object. The occluder itself is then subtracted by shifting the shadow's near face to the occluder's far face along the dominant shadow-direction axis. The dominant axis is chosen **in the horizontal plane only** (#P1 F3: the mean-hit-point direction has its Z component zeroed before `argmax`), so the subtraction always trims a lateral side -- the pre-F3 code could pick the Z axis and clamp the shadow's top down to the occluder's own base, producing the inverted-sliver bug described in Step 1. The same horizontal direction is still passed to `_subtract_aabb()` but no longer influences the carve (F21, see below).
 
 **Step 5 -- Two-slab lateral tightening (audit #72).** The shadow is split at its depth midpoint into a **near slab** (adjacent to the occluder) and a **far slab**. The near slab is clamped laterally to the occluder's own perpendicular extent; the far slab keeps the full hit-point spread. This removes lateral overhang where the shadow is geometrically wider than the occluder near it.
 
-**Step 6 -- Obstacle splitting.** For every other object that intersects a shadow fragment, `_subtract_aabb()` carves the obstacle out (see below).
+**Step 6 -- Obstacle splitting.** For every obstacle that **overlaps** a shadow fragment by more than `AABB_OVERLAP_EPS` (1 mm) on every axis, `_subtract_aabb()` carves the obstacle out (see below). Obstacles are the other objects' boxels plus every fragment of the casters processed earlier (audit #68 cross-shadow carve, casters sorted by name), so overlapping shadows are de-duplicated: each point of occluded space belongs to exactly one fragment. A face or edge touch is **not** an intersection (#P1 F21, 2026-09-18) -- touches are the norm, because a fragment carved by an object's estimated box ends exactly on that box's faces, on the same floats where the object's own shadow starts.
 
 **Step 7 -- Degenerate filtering.** Fragments with any half-extent at or below `MIN_EXTENT = 0.001` m are discarded. The single-AABB path (no overhang collision, so Step 5's carve is skipped) has its own degenerate-extent guard (#P1 F3): an inverted or zero-extent AABB is never registered, and tripping the guard prints a loud warning because after the horizontal-plane fixes it should be unreachable -- a fired guard means the occlusion model silently lost a region.
 
@@ -49,7 +49,9 @@ Shadows are removed **only by `sense` observations**: a `clear_but_empty` outcom
 
 ### AABB Subtraction (`_subtract_aabb`)
 
-When an obstacle intersects a shadow, the shadow is split by six ordered axis-aligned slab cuts (-X, +X, -Y, +Y, -Z, +Z). Each cut narrows the residual so subsequent cuts only carve what remains. After cutting, `_is_downstream()` discards fragments closer to the camera than the obstacle (using a `1e-4` m tolerance) -- those would not actually be shadowed.
+When an obstacle overlaps a shadow, the shadow is split by six ordered axis-aligned slab cuts (-X, +X, -Y, +Y, -Z, +Z). Each cut narrows the residual so subsequent cuts only carve what remains, and **every non-degenerate remainder is kept**: the result is the plain set difference shadow minus obstacle (#P1 F21, 2026-09-18).
+
+Until F21 the remainder *behind* the obstacle along the shadow direction was dropped by `_is_downstream()` as "already accounted for by the obstacle's own shadow". That premise held only for a table-resting object; since audit #68 the obstacle list also carries earlier casters' shadow fragments, whose wake nobody else covers, and the test was applied to every candidate (a side or bottom remainder that merely inherited the shadow's depth range counted as downstream too). Combined with the inclusive intersection test, an exact face touch deleted whole slabs -- on seed 999 red's near slab, which held the target, vanished behind a 5 mm remainder of green's shadow that touched it on two faces with zero overlap volume. Because the cross-shadow carve already de-duplicates, the plain difference keeps coverage exact: the union of all fragments equals the union of the raw shadows minus the solids. Verified on the 22 buildable random-pairs seeds 0-24 plus 999: every hidden target's centre lies in a fragment (44/44) and fragments overlap neither each other nor any object. Fragment counts rise a little (seed 999: 6 -> 10) because wakes are now owned by the earlier caster instead of being dropped. `_is_downstream()` remains in the file, unused, for the probes that trace the pre-F21 carve.
 
 ### Parameters
 
@@ -57,7 +59,7 @@ When an obstacle intersects a shadow, the shadow is split by six ordered axis-al
 |-----------|-------|-------------|
 | `max_dist` | 5.0 m | Ray length past each back corner. |
 | `MIN_EXTENT` | 0.001 m | Minimum valid half-extent for a shadow fragment. |
-| Downstream tolerance | 1e-4 m | Tolerance for downstream-fragment rejection. |
+| `AABB_OVERLAP_EPS` | 0.001 m | Two boxes intersect only when they overlap by more than this on every axis (F21); a touch is not an intersection. |
 | `numThreads` | 0 | Lets Bullet choose the thread count for `rayTestBatch`. |
 
 ---
