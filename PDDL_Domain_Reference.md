@@ -125,7 +125,7 @@ flowchart LR
 
 ## Actions
 
-Every action increments `(total-cost)`. Costs are `1` for `sense`, `move`, `pick`, `place`, `2` for `stack` -- the higher stack cost biases the planner toward placing on the table rather than stacking as a workaround -- and `3` for `place_hiding` (F31, the same placement where it would hide a known body from the camera). The `--unit-costs` flag overrides all costs with `1`. The default search is PDDLStream's `ff-astar2` (weighted A*, `f = g + 2h`), so costs order plans only where the heuristic does not dominate; `--planner ff-astar1` is the unweighted alternative (audit F30). Plans are executed exactly as returned: nothing edits a plan between the planner and the executor.
+Every action increments `(total-cost)`. Costs are `1` for `sense`, `move`, `pick`, `place`, `2` for `place_hiding` (F31, the same placement where it would hide a known body from the camera) and `3` for `stack` -- a placement of any kind stays cheaper than stacking, so the planner exhausts placements before it stacks as a workaround (the second review of 2026-09-19 found the previous 2/3 order let a held occluder be stacked on a 3 cm cube rather than placed where it would hide a body). These are preferences under the default weighted search, not guarantees. The `--unit-costs` flag overrides all costs with `1` and therefore disables both preferences. The default search is PDDLStream's `ff-astar2` (weighted A*, `f = g + 2h`), so costs order plans only where the heuristic does not dominate; `--planner ff-astar1` is the unweighted alternative (audit F30). Plans are executed exactly as returned: nothing edits a plan between the planner and the executor.
 
 ### sense
 
@@ -171,7 +171,7 @@ Place a held object in a free-space boxel.
 | **Preconditions** | `(Obj ?o)`, `(Boxel ?b)`, `(Grasp ?g)`, `(Config ?q)`, `(holding ?o)`, `(at_config ?q)`, `(is_free_space ?b)`, `(on_surface ?b)`, `(boxel_fits ?o ?b)`, `(kin_solution ?o ?b ?g ?q)`, `(not (placement_hides ?o ?b))` |
 | **Effects** | `(handempty)`, `(obj_at_boxel ?o ?b)`, `(obj_at_boxel_KIF ?o ?b)`, `(on_table ?o)`, `(not (holding ?o))`, `(not (is_free_space ?b))`, cost +1 |
 
-`(is_free_space ?b)`, `(on_surface ?b)`, and `(boxel_fits ?o ?b)` ensure placement only into table-resting empty regions large enough for the object. `(not (placement_hides ?o ?b))` (F31, 2026-09-19) keeps the placement from standing between the camera and a body the robot already knows: the `blocks_view_at` facts protect only the sense corridors to shadow fragments, and a hidden known body cannot be re-posed or re-detected. **`place_hiding`** is the same action with `(placement_hides ?o ?b)` in place of its negation and cost `+3` (FastDownward's action costs are static, so the penalty is a second action rather than a conditional increase); the executor runs it exactly as `place`. It keeps a plan available on a crowded table: the hard form alone turned a binding death into no plan at all on seed 13.
+`(is_free_space ?b)`, `(on_surface ?b)`, and `(boxel_fits ?o ?b)` ensure placement only into table-resting empty regions large enough for the object. `(not (placement_hides ?o ?b))` (F31, 2026-09-19) keeps the placement from standing between the camera and a body the robot already knows: the `blocks_view_at` facts protect only the sense corridors to shadow fragments, and a hidden known body cannot be re-posed or re-detected. **`place_hiding`** is the same action with `(placement_hides ?o ?b)` in place of its negation and cost `+2` (FastDownward's action costs are static, so the penalty is a second action rather than a conditional increase); the executor runs it exactly as `place`. It keeps a plan available on a crowded table: the hard form alone turned a binding death into no plan at all on seed 13.
 
 ### stack
 
@@ -181,7 +181,7 @@ Stack a held object on top of another object.
 |-----------|-------|
 | **Parameters** | `?o` (held object), `?on_obj` (support object), `?g` (grasp), `?q` (config) |
 | **Preconditions** | `(Obj ?o)`, `(Obj ?on_obj)`, `(Grasp ?g)`, `(Config ?q)`, `(holding ?o)`, `(at_config ?q)`, `(clear ?on_obj)`, `(stack_kin ?o ?on_obj ?g ?q)` |
-| **Effects** | `(handempty)`, `(on ?o ?on_obj)`, `(clear ?o)`, `(obj_at_boxel ?o ?o)`, `(obj_at_boxel_KIF ?o ?o)`, `(not (holding ?o))`, `(not (clear ?on_obj))`, cost +2 |
+| **Effects** | `(handempty)`, `(on ?o ?on_obj)`, `(clear ?o)`, `(obj_at_boxel ?o ?o)`, `(obj_at_boxel_KIF ?o ?o)`, `(not (holding ?o))`, `(not (clear ?on_obj))`, cost +3 |
 
 `stack` is used by the `stack` and `find-and-tray-stack` goals. Its `compute-stack-kin` IK stream resolves the contact pose from the support object's geometry rather than a boxel.
 
