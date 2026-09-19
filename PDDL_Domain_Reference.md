@@ -52,7 +52,9 @@ The domain is **untyped** -- object types are encoded as predicates (`(Boxel ?x)
 | `(on_surface ?b)` | 1 | `?b` rests on a support surface -- a `place` precondition. |
 | `(is_tray ?o)` | 1 | `?o` is the tray entity (audit #49). Emitted into init; not referenced by an action precondition. |
 | `(boxel_fits ?o ?b)` | 2 | Object `?o` fits inside boxel `?b`. **Precomputed in init** (see below). |
-| `(blocks_view_at ?obj ?b ?region)` | 3 | Geometric fact: when `?obj` is at `?b`, it blocks the camera's view to shadow `?region`. |
+| `(blocks_view_at ?obj ?b ?region)` | 3 | Geometric fact: when `?obj` is at `?b`, it blocks the camera's view to shadow `?region`. Keyed to the object's own boxel, like `obj_at_boxel` (F7 root cause, 2026-09-19: both used to switch to the consumed free cell of a relocated occluder, a boxel the registry no longer held). |
+| `(placement_hides ?o ?b)` | 2 | F31 (2026-09-19): placing `?o` at free cell `?b` would put its box in front of at least half the camera rays to another registered object (a 3 x 3 x 3 lattice over that body). `place` requires its absence; `place_hiding` (cost 3) requires it. Belief geometry: registry boxes and the camera pose. |
+| `(marginally_blocked ?region)` | 1 | F12 (2026-09-19): a blocked fragment whose worst sense slice is at most half blocked by known bodies (the census's `blocked_fraction`). Emitted for diagnosis; the cost-3 `sense_partial` that consumed it was withdrawn the same day (see PAPER_AUDIT F12 / F32). |
 
 ### Visibility Predicates (Derived)
 
@@ -123,7 +125,7 @@ flowchart LR
 
 ## Actions
 
-Every action increments `(total-cost)`. Costs are `1` for `sense`, `move`, `pick`, `place`, and `2` for `stack` -- the higher stack cost biases the planner toward placing on the table rather than stacking as a workaround. The `--unit-costs` flag overrides all costs with `1`.
+Every action increments `(total-cost)`. Costs are `1` for `sense`, `move`, `pick`, `place`, `2` for `stack` -- the higher stack cost biases the planner toward placing on the table rather than stacking as a workaround -- and `3` for `place_hiding` (F31, the same placement where it would hide a known body from the camera). The `--unit-costs` flag overrides all costs with `1`. The default search is PDDLStream's `ff-astar2` (weighted A*, `f = g + 2h`), so costs order plans only where the heuristic does not dominate; `--planner ff-astar1` is the unweighted alternative (audit F30). Plans are executed exactly as returned: nothing edits a plan between the planner and the executor.
 
 ### sense
 
@@ -132,10 +134,10 @@ Observe a shadow region to check for the target.
 | Component | Value |
 |-----------|-------|
 | **Parameters** | `?o` (target), `?region` (shadow boxel) |
-| **Preconditions** | `(Obj ?o)`, `(Boxel ?region)`, `(handempty)`, `(view_clear ?region)`, `(not (obj_at_boxel_KIF ?o ?region))` |
+| **Preconditions** | `(Obj ?o)`, `(Boxel ?region)`, `(handempty)`, `(view_clear ?region)`, `(not (obj_at_boxel_KIF ?o ?region))`, `(boxel_fits ?o ?region)` |
 | **Effects** | `(obj_at_boxel_KIF ?o ?region)`, `(obj_at_boxel ?o ?region)` [optimistic], `(obj_pose_known ?o)`, cost +1 |
 
-`sense` is **optimistic** -- it assumes the target will be found. When execution reveals the target is absent, the loop replans -- see [Design Decisions](Design_Decisions). The `(handempty)` precondition (2026-08-21) forces **place-before-sense**: a held object sits with the arm in the fixed camera's ray cone, so sensing with a full gripper was physically self-defeating (measured 100% self-blockage sensing the held occluder's own shadow); note that action costs could not have enforced this ordering, since both orderings contain the same actions and therefore cost the same. (The earlier `(boxel_fits ?o ?region)` gate, audit #62, was dropped from `sense` by commit a0e536b; size-pruning happens via the `boxel_fits` facts consumed elsewhere.)
+`sense` is **optimistic** -- it assumes the target will be found. When execution reveals the target is absent, the loop replans -- see [Design Decisions](Design_Decisions). The `(handempty)` precondition (2026-08-21) forces **place-before-sense**: a held object sits with the arm in the fixed camera's ray cone, so sensing with a full gripper was physically self-defeating (measured 100% self-blockage sensing the held occluder's own shadow); note that action costs could not have enforced this ordering, since both orderings contain the same actions and therefore cost the same. The hideability fact `(boxel_fits ?o ?region)` (audit #62) is back on `sense` since 2026-09-19 (F6); what it means is the pipeline's `--sense-gate` choice: `off` (the default until the A/B settles it) emits it for every (object, fragment) pair, so any view-clear fragment is sensable, exactly as after commit a0e536b; `strict` emits it only where a target-class box can rest fully occluded inside the fragment (`streams.test_target_can_hide_in_shadow`, candidates every 1 cm, the class lower bound of 3 cm). Same domain, same code, one flag.
 
 ### move
 
@@ -166,10 +168,10 @@ Place a held object in a free-space boxel.
 | Component | Value |
 |-----------|-------|
 | **Parameters** | `?o` (object), `?b` (destination boxel), `?g` (grasp), `?q` (config) |
-| **Preconditions** | `(Obj ?o)`, `(Boxel ?b)`, `(Grasp ?g)`, `(Config ?q)`, `(holding ?o)`, `(at_config ?q)`, `(is_free_space ?b)`, `(on_surface ?b)`, `(boxel_fits ?o ?b)`, `(kin_solution ?o ?b ?g ?q)` |
+| **Preconditions** | `(Obj ?o)`, `(Boxel ?b)`, `(Grasp ?g)`, `(Config ?q)`, `(holding ?o)`, `(at_config ?q)`, `(is_free_space ?b)`, `(on_surface ?b)`, `(boxel_fits ?o ?b)`, `(kin_solution ?o ?b ?g ?q)`, `(not (placement_hides ?o ?b))` |
 | **Effects** | `(handempty)`, `(obj_at_boxel ?o ?b)`, `(obj_at_boxel_KIF ?o ?b)`, `(on_table ?o)`, `(not (holding ?o))`, `(not (is_free_space ?b))`, cost +1 |
 
-`(is_free_space ?b)`, `(on_surface ?b)`, and `(boxel_fits ?o ?b)` ensure placement only into table-resting empty regions large enough for the object.
+`(is_free_space ?b)`, `(on_surface ?b)`, and `(boxel_fits ?o ?b)` ensure placement only into table-resting empty regions large enough for the object. `(not (placement_hides ?o ?b))` (F31, 2026-09-19) keeps the placement from standing between the camera and a body the robot already knows: the `blocks_view_at` facts protect only the sense corridors to shadow fragments, and a hidden known body cannot be re-posed or re-detected. **`place_hiding`** is the same action with `(placement_hides ?o ?b)` in place of its negation and cost `+3` (FastDownward's action costs are static, so the penalty is a second action rather than a conditional increase); the executor runs it exactly as `place`. It keeps a plan available on a crowded table: the hard form alone turned a binding death into no plan at all on seed 13.
 
 ### stack
 
