@@ -80,7 +80,9 @@ is_config_collision_free(
 
 ### `is_path_collision_free()` (`robot_utils.py`)
 
-Samples `n_checks=8` configurations along the linear interpolation between two configs and runs `is_config_collision_free()` on each. Returns `True` only if every sample passes. With `strict_gripper_interior=True` (2026-08-21, set by `plan_motion` for pick/place paths), the gripper-collision exemption applies only to samples in the first/last 20% of the path: the endpoints may sit in clutter, but the transit interior checks the fingers strictly -- the blanket relaxation used to certify open-finger sweeps straight through tall occluders (the field side-push knock-downs).
+Samples configurations along the linear interpolation between two configs and runs `is_config_collision_free()` on each. Returns `True` only if every sample passes. With `strict_gripper_interior=True` (2026-08-21, set by `plan_motion` for pick/place paths), the gripper-collision exemption applies only to samples in the first/last 20% of the path: the endpoints may sit in clutter, but the transit interior checks the fingers strictly -- the blanket relaxation used to certify open-finger sweeps straight through tall occluders (the field side-push knock-downs).
+
+**The sample count is a resolution, not a constant** (F18, 2026-09-20). `n_checks` is only a floor: the count is raised until consecutive samples are at most `PATH_CHECK_MAX_STEP_RAD` = `0.2 / 7` rad apart in every joint, capped at `PATH_CHECK_MAX_SAMPLES` = 128. That figure is exactly the resolution an RRT edge already had (`RRT_STEP_SIZE` over `RRT_EDGE_CHECKS - 1` gaps), so RRT edges are unchanged at 8 samples and only the arbitrarily long edges gain any. Those long edges are the ones that matter: the tier-2 direct path and the smoother's replacement edges are what actually gets executed. Before the change, the seed-343879192 transit `Moving to tray (2 waypoints)` was a single edge covering 63.4 cm of end-effector travel certified from 8 samples, i.e. 9.1 cm apart, while the carried object is 3.3 cm wide -- so a bystander standing between two samples was never tested, and the cargo swept it flat on a path the planner had certified. The telemetry settles the mechanism: the toppled body's own contact list names the cargo, never an arm link. `BoxelStreams.path_check_step` holds the value and the CLI `--path-check-step` overrides it (`0` restores the old fixed count for an A/B).
 
 ---
 
@@ -104,7 +106,7 @@ flowchart TD
 
 **Tier 1 -- No-robot fallback:** if there is no robot, yield a linear trajectory directly.
 
-**Tier 2 -- Direct path:** check the straight line `q1 -> q2` with `is_path_collision_free()` (8 samples). If clear, yield a linear trajectory.
+**Tier 2 -- Direct path:** check the straight line `q1 -> q2` with `is_path_collision_free()`, at 8 samples for a short hop and proportionally more for a long one (see the resolution note above). If clear, yield a linear trajectory. A direct path rejected here falls through to RRT, which routes around or over the obstacle.
 
 **Tier 3 -- RRT-Connect** (Kuffner & LaValle, 2000), followed by shortcut smoothing:
 
@@ -113,7 +115,7 @@ flowchart TD
 | `RRT_MAX_ITERATIONS` | 2000 | Maximum tree-expansion iterations. |
 | `RRT_STEP_SIZE` | 0.2 rad | Maximum joint-space step per extension. |
 | `RRT_GOAL_BIAS` | 0.05 | Probability of biasing toward the other tree. |
-| `RRT_EDGE_CHECKS` | 8 | Collision samples per edge. |
+| `RRT_EDGE_CHECKS` | 8 | Collision samples per edge, now a floor: an edge longer than `RRT_STEP_SIZE` gets proportionally more (F18). |
 | `RRT_CONNECT_ATTEMPTS` | 50 | Maximum connect-phase extensions. |
 | `SMOOTH_ATTEMPTS` | 75 | Random shortcut-smoothing attempts. |
 
