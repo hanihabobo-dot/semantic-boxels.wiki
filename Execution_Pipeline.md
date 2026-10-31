@@ -4,70 +4,129 @@
 
 ## Overview
 
-This page documents the end-to-end pipeline. The main entry point `test_full_pipeline.py` orchestrates six phases -- environment setup, perception, registry creation, scenario construction, the planning/replanning loop, and reporting -- while `execution.py` provides the physical action primitives (pick, place, stack, sense) and `run_logger.py` provides the CLI parser, logging, and run reporting.
+This page documents the end-to-end pipeline. The main entry point `test_full_pipeline.py` orchestrates six phases: environment setup, perception, registry creation, scenario construction, the planning and replanning loop, and reporting. `execution.py` provides the physical action primitives (pick, place, stack, sense, observe) and the perception bookkeeping that runs between actions. `run_logger.py` provides the CLI parser, the run logger with its event ledger, and the run reporting. `console_ui.py` draws the curated terminal output of the default `--log-level smart`, and `world_eye.py` records the state of the world and of the belief at every decision point.
+
+A run starts from `python3 test_full_pipeline.py ...` (see **CLI Reference**) or from the one-word launcher `run` (see **Launcher**).
 
 ---
 
 ## Pipeline Phases
 
-`main()` proceeds through six phases.
+`main()` proceeds through six phases. Before the first one it echoes the run configuration and sets the per-run switches from the parsed CLI namespace `args`:
+
+- the model switches `pose_belief.SWITCHES`: M8, M9, M10 and the pick aperture rule (described under **observe** and **pick** below);
+- the pick close's squeeze, `robot_utils.GRIP_SQUEEZE` (from `--grip-squeeze-mm`);
+- whether the world eye saves images, `world_eye.SAVE_IMAGES` (from `--save-screenshots`);
+- whether sense-over-region facts are offered to the planner (from `--sense-over-region`).
+
+With M8 on, the planner loads the generated domain `pddl/domain_pddlstream_m8.pddl` (the live domain plus M8's declared delta); with M8 off it loads `pddl/domain_pddlstream.pddl`. The line `model tweaks: {...}; domain <file>` records the choice, and `console_ui.header()` prints the mission on the curated console at the start of the run.
 
 ### Phase 1: Environment Setup
 
-1. Instantiate `BoxelTestEnv(gui=..., scene_config=...)` with the selected scene preset (see [Scene Environment](Scene_Environment)).
-2. Compute `auto_cell` = largest object AABB extent + 0.01 m, and resolve the effective free-space cell size for the chosen baseline (see [Spatial Reasoning](Spatial_Reasoning)).
+1. Instantiate `BoxelTestEnv(gui=..., scene_config=...)` with the selected scene preset (see [Scene Environment](Scene_Environment)). A caller may pass an environment of its own.
+2. Compute `auto_cell` = the largest object extent + 0.01 m (the tray excluded) and resolve the effective minimum boxel size for the chosen baseline (see [Spatial Reasoning](Spatial_Reasoning)). The semantic octree's leaf floor is `auto_cell`, or the explicit `--min-boxel-size`; the uniform grid uses the larger of `--uniform-cell-size` and `auto_cell`. The value is recorded as `effective_min_boxel_size` in the run config.
 3. Run **50 physics settling steps**, then `env.update_object_positions()`.
+4. When the scene config asks for hidden targets (`--n-hidden`, or the hidden count a `random-pairs` scene draws), the oracle checks the guarantee once after the settle. A shortfall (physics drift after spawn) prints a warning and the run continues.
 
 ### Phase 2: Boxel Calculation
 
-1. `env.get_camera_observation()` renders RGB + depth + segmentation (TinyRenderer, GUI and headless alike), estimates per-object AABBs (`perception.detect_objects_from_render`, #P1 step 2), and produces object + shadow boxels from the estimates.
+1. `env.get_camera_observation()` renders RGB, depth and instance segmentation from the fixed camera (TinyRenderer, GUI and headless alike), estimates per-object AABBs with `perception.detect_objects_from_render`, and produces object and shadow boxels from the estimates.
 2. `env.generate_free_space()` produces free-space boxels (octree or uniform grid).
 3. For the semantic baseline, `merge_free_space_cells()` merges adjacent free cells; the uniform baseline skips this.
 4. `env.annotate_free_space_surface()` tags table-contacting free boxels.
 
+An object is detected when its segmentation id covers at least `DETECTION_MIN_PIXELS` (6) pixels. Its depth pixels are unprojected to a world-frame point cloud, and the cloud's AABB is completed by two priors for the surfaces a fixed camera never sees: the bottom is extended down to the highest support under the footprint (another detection whose top is at or below the bottom, else the table; a cloud wholly below the table is left alone, as a body that fell off), and the shorter horizontal side is extended to match the longer one, on the side away from the camera (the tray is exempt). The estimate also carries the yaw and extents of a minimum-area rectangle fitted to the top face (when at least 30 top-face pixels exist); the M9 grasps use it.
+
 ### Phase 3: Registry Creation
 
-A `BoxelRegistry` is built from all boxels (objects, shadows, merged free space), saved to `boxel_data.json`, and archived as a run artefact. In GUI mode the `BoxelVisualizer` draws the registry.
+A `BoxelRegistry` is built from all boxels (objects, shadows, merged free space), saved to `boxel_data.json`, and archived as a run artefact. With any model switch on, `record_initial_detections()` sets each registered object's pose radius from the first render. In GUI mode (overlays enabled) the `BoxelVisualizer` draws the registry.
 
 ### Phase 4: Hidden-Object Scenario
 
-The goal is constructed based on `--goal` (see **Goal Modes** below). `oracle_detect_objects()` identifies hidden targets; `compute_shadow_blockers()` builds the `shadow_occluder_map`. The classification names the fragment the shared sense grid can actually hit (`perception.grid_would_hit`, F5), so the "ORACLE: Actually hidden in ..." line always points at a fragment whose sense can really find the target.
+The goal is constructed based on `--goal` (see **Goal Modes** below). The camera-ray oracle (`oracle_detect_objects()`: a body is visible when a ray from the camera to any of the eight corners of its AABB reaches it) decides which targets are hidden. It is the harness's ground truth: it settles which targets count as hidden when the goal is formed and what the log lines say, and the planner never reads it. `compute_shadow_blockers()` builds the `shadow_occluder_map`.
+
+For a `holding` goal the target is a random hidden target (`random.choice`, seeded by `--seed`); when no target is hidden, a random visible target is chosen and picked directly. The "ORACLE: Actually hidden in ..." line names a shadow fragment that contains the hidden target's centre, preferring one the shared sense grid would hit (`perception.grid_would_hit`). When no fragment contains the target, the line says so: a sense cannot reach it, and discovery comes from re-detection once its occluders are cleared.
 
 ### Pre-flight (before `main()`; no seed retry, no winnability gate)
 
-Before the real (possibly GUI) run starts, a headless DIRECT probe constructs the exact scene and vets it. Two things only, as of 2026-08-23:
+The `__main__` block parses the CLI, seeds `random` and `numpy.random` from `--seed`, builds the scene config (find-and-tray-stack switches the tray on), and echoes the effective flags into `run_config`. Before the real (possibly GUI) run starts, a headless DIRECT probe then constructs the exact scene and vets it. It checks two things only:
 
-1. **Scene constructibility** -- placement exhaustion ("Could not place ..."), the audit-#70 reach-disk asserts.
-2. **The find-and-tray-stack role split** (>= 1 visible and >= 1 hidden target) -- this is *goal formation*, not winnability: the goal builder needs one of each to construct the tower goal at all.
+1. **Scene constructibility**: placement exhaustion ("Could not place ...") and the reach asserts (a spawned body outside the arm's reach disk).
+2. **The find-and-tray-stack role split** (at least one visible and at least one hidden target). This is goal formation, not winnability: the goal builder needs one of each to construct the tower goal at all.
 
-**Seed retry was removed entirely (user directive).** There is no re-roll of any kind -- no `--seed-retry` flag, no auto-seed re-roll. A rejection prints `[pre-flight] seed N rejected: ...` and aborts loudly before any GUI opens; the seed on the command line is always the seed that ran. Eval sweeps therefore need pre-vetted seed corpora (or must count such cells as scene failures). `--allow-unwinnable` downgrades the role-split rejection to a warning and runs anyway (inspection only, never in evals).
+There is no seed retry. The seed on the command line is the seed that runs, and `--scene random-pairs` without `--seed` draws a fresh seed and prints it. A rejection prints `[pre-flight] seed N rejected: ...` and aborts before any GUI opens, so eval sweeps need pre-vetted seed corpora (or count such cells as scene failures). `--allow-unwinnable` downgrades the pre-flight's role-split rejection to a warning; the goal builder in `main()` still needs one visible and one hidden target and raises when a role is empty.
 
-**The F5 sensable guarantee was also removed (user directive, same day).** It used to reject any scene whose oracle-hidden target sat outside every sense-hittable shadow fragment, on the premise that fragment containment is the only route to discovery. That premise is false -- clearing the occluders and *looking* is another, and the render already supports it -- and the guardrail's real effect was to suppress a genuine defect: the pipeline never re-detects newly visible objects, so a target in plain view stays unknown (**F20**, top-priority open finding). Scenes of that kind now run and fail honestly with "searched everything, not found"; they are the F20 test set. `perception.grid_would_hit()` survives as a diagnostic (it picks which fragment the Phase-4 oracle line names).
+The pre-flight does not judge whether a hidden target can be found. A target that sits outside every sense-hittable fragment can still be found by clearing its occluders and looking, since each sense observation registers every body in view (see `handle_sense_action()` below). `perception.grid_would_hit()` is a diagnostic: it picks which fragment the Phase 4 oracle line names.
 
 ### Phase 5: Planning Loop
+
+`main()` initialises the belief (every shadow fragment `unknown`), the planner, the world eye and the dispatcher state. The planning context is passed to each `plan()` call (known-empty shadows, moved occluders, the current configuration, the held object), so replanning starts from the latest world state; the loop also keeps the stream layer's set of ungraspable objects and, with M8, the observe bookkeeping current. The CLI options that shape the search (`--planner`, `--sense-gate`, `--corridor-test`, `--search-sample-ratio`, `--search-effort-weight`, `--search-initial-complexity`, `--path-check-step`, `--path-check-diag`, `--unit-costs`, `--max-plan-time`) are forwarded to it. The initial problem is exported once, from the same `_build_init` as the first plan, and archived in the run directory as `problem_initial.pddl`.
 
 The outer loop manages replanning:
 
 ```python
 belief = BeliefState(shadows, target_name)
-planner = PDDLStreamPlanner(...)
+planner = PDDLStreamPlanner(registry, ..., domain_file=domain_file)
 current_config = planner.home_config
 
-while not loop_done():
+while not _loop_done():
     if registry.dirty:
         reboxelize_free_space(...)
-    env.sync_to_plan_client(held_body_id=held_body_id)
-    plan = planner.plan(...)
-    dispatch_actions(plan)        # may break early on sensing / failure
+    env.sync_to_plan_client(held_body_id=held_body_id, registry=registry)
+    plan = planner.plan(goal=goal, current_config=current_config,
+                        held_obj=held_obj_name, ...)
+    for action in plan:
+        dispatch(action)          # breaks early on sensing / failure
 ```
 
-Each iteration: re-boxelizes a dirty registry, mirrors the scene into the plan client, calls `planner.plan()`, and dispatches the plan action-by-action. If `planner.plan()` returns `None` while the robot is holding something, the loop plans a minimal **disposal** instead (goal `(handempty)` -- a reasoned `place` that respects the placement-blocking facts; 2026-08-21, replacing the retired audit-#58 blind release-in-place, whose unreasoned drop spot could land inside shadow corridors and re-block them). If even the disposal is unplannable, the episode ends honestly with `no_plan_while_holding` -- the held object is never blind-dropped.
+Each iteration re-boxelizes a dirty registry, mirrors the scene into the plan client (posed from the belief, see **World-Integrity Monitor**), calls `planner.plan()` (the result goes to the run ledger), takes a world-eye snapshot, and dispatches the plan action by action. Fragments parked `unresolved` are withheld from the planner exactly like known-empty ones, while the belief keeps them distinct.
 
-**Termination** (audit #107 removed the per-episode replan cap): the loop ends when the goal is met, a give-up fires (3 failed drop retries -> `drop_failed`; per-shadow 3-strike `still_blocked` -> `all_searched` once every shadow is observed-empty or given up; per-object 3-strike pick failures withdrawing objects from the grasp stream -> `pick_giveup` when no plan remains, #P1 F2), the planner returns no plan (`planner_failed`), or the eval runner kills the cell at its wall-clock `--timeout`. Time-bounded, not replan-count-bounded.
+For a holding goal, the loop first checks whether anything is left to search. When no fragment is unknown and the target has no registry boxel, the loop ends with `all_searched`; when the target is registered (a sense observation saw it in plain view), the loop plans a direct pick.
+
+If `planner.plan()` returns `None` while the robot is holding something, the loop plans a minimal **disposal** instead: goal `(handempty)`, a reasoned `place` that respects the placement-blocking facts. If even the disposal is unplannable, the episode ends with `no_plan_while_holding`. The held object is never dropped blindly.
+
+**Termination.** The loop is bounded by the give-ups below and by the eval runner's wall-clock timeout. A holding goal ends when the dispatcher holds the target body (not when the belief says "found"); a stack goal ends when `goal_satisfied()` evaluates the goal AST as true against the symbolic `on_relations`. Otherwise the loop ends with one of these reasons:
+
+- `all_searched`: no fragment is unknown and the holding target is not registered. The FAILED line separates fragments observed empty from fragments given up. If the target was seen, then lost, and never resurfaced, the reason is `target_lost`.
+- `pick_giveup`: a goal object was withdrawn from the grasp stream after three failed picks (or three transit losses) and no plan remains.
+- `stack_giveup`: a (object, support) pair failed three physical stack attempts.
+- `knocked_off_table`: the monitor saw a goal-critical object below the table surface.
+- `planner_failed`: the planner returned no plan. `no_plan_binding_death` marks a no-plan where action skeletons existed but stream binding never delivered values (see [Planning System](Planning_System)); `no_plan_while_holding` marks a missing mission plan and disposal plan.
+- `timeout`: the eval runner kills the cell at its wall-clock `--timeout` and records this reason; a failed run that reaches the report with no other reason gets the same label.
+
+**Bounds on repeated failures.** Each counter below is kept by the loop or by the handler it calls:
+
+| Counter | Counted per | Trips at | Effect |
+|---------|-------------|----------|--------|
+| Failed picks | object | 3 | The object is withdrawn from the grasp stream (`sample_grasp` offers nothing). It re-enters on parole after four replans, at most twice; a later successful pick clears the counter. |
+| Transit losses (empty hand at place or stack entry) | object | 3 | The same giveup as failed picks. A delivered place or stack clears the counter. |
+| Senses that stay blocked | shadow fragment | 3 | The fragment is parked `unresolved`. |
+| Senses that find content the render cannot localize | shadow fragment | 3 | The fragment is parked `unresolved`, with its own counter. |
+| Rediscoveries of a registered object inside a fragment | object | 3 | From then on the object's shadows are not re-created. |
+| Physical stack failures | (object, support) | 3 | The episode ends with `stack_giveup`. |
+| Observes that do not show the object completely | object | 3 | The object is parked: no more look configurations are offered. |
+| Disturbances of one body within one plan | body | 3 | Further disturbances stop forcing a replan in that plan. |
+| Consecutive planned moves to `q_home` that fail the at-home test | run | 2 | The episode ends with `home_not_reached` (only with a declared goal configuration). |
 
 ### Phase 6: Results and Cleanup
 
-The goal is verified by physics (not just symbolic belief -- see **Goal Verification**), `report_run_outcome()` prints the summary and writes `timing_summary.json`, and the environment is closed.
+The goal is verified by physics, not just symbolic belief (see **Goal Verification**); a symbolic success the physics rejects ends as `physics_mismatch`. The world eye takes a final snapshot, `report_run_outcome()` prints the summary and writes `timing_summary.json`, a GUI run holds the window for `gui_hold_s` seconds (4 by default), and the environment is closed. The entry point then disables telemetry and the world eye, closes the logger and ends through `console_ui.finish(code)` with exit code 0 on success and 1 otherwise. With the curated console installed the process ends with `os._exit` after the flush, because PyBullet's GUI teardown segfaults at interpreter exit.
+
+### Calling `main()` from other code
+
+`main()` reads its options from the module-level `args`; a caller that imports the module sets `test_full_pipeline.args = parse_pipeline_args([...])` first. The TAMPURA bridge (`tampura_bridge/policy.py`) runs whole episodes this way inside TAMPURA's executing world. Beyond the CLI, `main()` takes:
+
+| Parameter | Effect |
+|-----------|--------|
+| `env` | An environment built by the caller. `None` builds `BoxelTestEnv(gui, scene_config)`. |
+| `target_name` | The target symbol. `None` keeps Phase 4's choice. |
+| `oracle_phases` | `False` skips the post-settle hidden check and Phase 4's oracle; the target's boxel then comes from perception alone (needs `goal_kind='holding'` and a `target_name`). |
+| `domain_file` | The PDDL domain. `None` follows the M8 switch. |
+| `after_settle` | A read-only callable, run once between the Phase 1 settle and the first render. |
+| `stop_before_planning` | Return right after the first plan-twin sync. |
+| `gui_hold_s` | The GUI window hold after the episode (default 4.0). |
+| `home_joints`, `goal_at_home`, `home_hold_step_cap` | A declared home configuration `q_home`. With `goal_at_home` the goal becomes `(and (holding T) (at_config q_home))`; every move to `q_home` is judged by an at-home test on the joint readback (`np.allclose`, rtol = atol = 1e-4), optionally after a final hold of at most `home_hold_step_cap` steps, and the loop ends on that goal test. |
+| `held_cargo_resolve` | Every move made while holding is re-solved from the readback with the held body as cargo. |
 
 ---
 
@@ -77,43 +136,69 @@ The `--goal` flag selects one of three goal modes.
 
 | Goal | Description | Goal AST |
 |------|-------------|----------|
-| `holding` | Find one hidden target and pick it up. | `('holding', target)` |
+| `holding` | Hold the target: a hidden target is found by sensing; when no target is hidden, a random visible target is picked directly. | `('holding', target)` |
 | `stack` | Build a randomized tower of `--stack-height` cubes from a `stack` scene. | `('and', ('on', t1, t2), ..., ('on_table', tN))` |
 | `find-and-tray-stack` | Sense for a hidden target, then build a 2-cube tower on a tray: a visible cube on the tray, the hidden cube on the visible cube. | `('and', ('on', visible, tray), ('on', hidden, visible))` |
 
-`find-and-tray-stack` auto-enables the tray entity in the scene (audit #49). The `stack` and `find-and-tray-stack` goals exercise the `stack` PDDL action and the `compute-stack-kin` stream.
+`find-and-tray-stack` switches the tray entity on in the scene automatically. The `stack` and `find-and-tray-stack` goals exercise the `stack` PDDL action and the `compute-stack-kin` stream.
 
 ---
 
 ## Action Handlers
 
-Each action in a plan is dispatched to a handler. The dispatcher iterates actions one at a time and breaks early when sensing yields new information or an action fails.
+Each action in a plan is dispatched to a handler. Before a step the loop opens a dispatcher context (`dispatch_begin`), takes a world-eye snapshot and labels the telemetry stream; every exit from the step closes the context with a status (`dispatch_end`). `ok` lets the loop run the next step. Any other status is a logged early end that breaks the plan for a replan: `sense_outcome`, `integrity_replan`, `motion_resolve_failed`, `pick_failure`, `place_failure`, `stack_failure`, `empty_hand`, `stale_precondition`, `home_not_reached` and `observe_incomplete`, plus `observe_ok` when `--continue-after-observe` is off (see **observe**). A step left without a label is recorded as `unlabelled`, which `tools/bridge_gates.py ledger` fails. The context is also what the bridge's runtime hooks read: motion commanded while no context is open is refused there. A plan that contains a heuristic configuration (one the streams emitted without a valid robot) is refused with an error before any step runs.
+
+The dispatcher handles `move`, `sense`, `observe`, `pick`, `place`, `place_hiding` (executed exactly as `place`: a placement that would hide a known body from the camera) and `stack`.
 
 ### move
 
-Replays `trajectory.waypoints[1:]` with `move_robot_smooth(steps=30)` — a *minimum* step count since #P1 F14, not a fixed schedule: the executor stretches any waypoint pair that would drive a joint past its datasheet velocity (see [Robot Control and Streams](Robot_Control_and_Streams)). If the robot's actual `current_config` has diverged from the trajectory's start waypoint by more than 0.01 rad, the move is re-planned at runtime via `plan_motion()` (audit #60). After the trajectory, `current_config` is read back from the actual joint state.
+Replays `trajectory.waypoints[1:]` with `move_robot_smooth(steps=30)`. The step count is a minimum, not a fixed schedule: the executor stretches any waypoint pair that would drive a joint past its datasheet velocity (see [Robot Control and Streams](Robot_Control_and_Streams)), and only the last waypoint settles. If the robot's actual `current_config` has diverged from the trajectory's start waypoint by more than 0.01 rad (joint-space norm), the move is re-solved at runtime with `plan_motion()` from the actual pose; the re-solve keeps the planned goal configuration and is recorded in the ledger. When no motion exists the step ends `motion_resolve_failed`. After the trajectory, `current_config` is read back from the actual joint state, `detect_execution_collisions()` prints any contact the live simulation shows between the arm (or the held body) and another body, and the world-integrity monitor runs.
 
 ### sense
 
 Dispatched to `handle_sense_action()` in `execution.py`. See **Sensing** below.
 
+**Where the arm senses from (M8).** The fixed camera sees a region only when the arm stays out of the way. With M8 on, `sense` takes the sensing configuration `?q` as its third parameter and requires `(at_config ?q)` and `(sense_view ?q ?region)`. The `sense_view` facts are static init facts computed in the plan twin (`observe_views.ObserveViews`): for each region, in a fixed order, the current configuration, `q_home` and three retracted configurations on an arc near the robot base (0.30 m from it, at bearings -60, 0 and +60 degrees, 0.40 to 0.45 m above the table), the retracted ones only for a region that neither of the first two clears; a candidate passes when the robot hides at most 5 % of every sense slice of the region in the twin's eye render, and a region with no passing candidate falls back to the current configuration. Each configuration is a pseudo-boxel named `view__<configuration>` that the preceding `move` goes to. With `--sense-over-region on` the planner also gets static facts (`over_region_facts`) that let a plan move to the target's first pick configuration over the region, sense from there when the arm does not block the eye's view, and pick without moving. Between two planner calls that leave every body of the plan twin where it was, the look configurations and the eye renders behind `q_home` and the retracted configurations are reused (`--m8-init-cache`).
+
+### observe
+
+With M8 on, the planner may schedule `observe(?o ?q)`: one wrist-camera render (640 x 480, the camera rigidly mounted on the hand) from a look configuration `?q` that sets `(obj_pose_known ?o)`. Each registered object carries a `pose_radius`, how uncertain its believed centre is. `pick` requires `obj_pose_known`, which holds while the radius is within the object's commit margin; `sense` and `observe` establish it, and so do `place`, `place_hiding` and `stack` (optimistically, as a commanded pose). Look configurations are computed in the plan twin for objects whose pose is not known: the wrist camera looks straight down over the believed centre at 0.20 m or 0.30 m above the object's top, with the wrist yawed 0 or pi/2, and a configuration passes when IK succeeds, the arm is collision-free, the whole believed box is in the wrist render with a margin and no point of it is hidden by another body or by the robot.
+
+`handle_observe_action()` renders from the look configuration and re-poses every registered object the render shows completely (all points of its box lattice in view, none hidden); it registers nothing new and touches no shadow or free boxel. The status is `observe_ok` when the observed object was seen completely and its pose radius is within the margin, and `observe_incomplete` otherwise. An object that the wrist did not see at all, whose believed region renders empty, is reported lost and its boxel is removed as after a sense (`retire_lost_objects`), without a strike. An incomplete observe removes that look configuration for the object and counts a strike; the third strike, or no look configuration left, parks the object. The strikes of an object reset when it is re-registered or re-posed by more than 1 mm. With `--continue-after-observe on` (the default), an observe that confirms the pose (`observe_ok`) ends its step `ok` and the plan goes on to its pick, which aims at the re-posed estimate; any other outcome ends the step and the loop replans. With `off`, every observe ends its step with its status and the loop replans.
+
 ### pick
 
-`execute_pick()` runs a choreographed sequence over the object's **estimated box** (#P1 step (4) and F24, 2026-09-19; the simulator pose is never read for control): the dispatcher resolves the pick from the registry boxel (centre and box) and refuses a pick whose object has no boxel; before the descent the scene is **observed once more** (`env.detect_objects` with the arm parked at the approach altitude) and the box is re-posed on the fresh detection when it is consistent with the known size (at least the detection minimum of pixels, top within 1 cm), logged as `[F24] pick re-aim` above 2 mm; an occluded or inconsistent detection keeps the registry box. The grasp's yaw names the pinch axis (`robot_utils.pinch_axis`: world y at yaw 0, world x at yaw pi/2), so the **pre-grasp aperture** is the estimate's half-extent along it + 8 mm. The arm then lowers in **two stages**: a horizontal align at the approach altitude, then a **strictly vertical descent** to the contact height (the estimate's top minus a 5 mm grasp margin, floored at the table plus the 35 mm finger-tip depth). The close is **tactile** (`robot_utils.close_gripper_until_contact`): the fingers advance 0.5 mm per step under the 60 N budget until both pad links report a contact with a body other than the robot, the table and the ground; the finger position at that moment is the object's measured half-width, and the motors hold 3 mm inside it so the pads keep pressing through transport (#P1, 2026-08-20: the former `p.createConstraint(JOINT_FIXED)` weld is removed; pad friction alone carries the object). Grip verification requires both pads on the object **and** a measured half-width between 5 mm and the estimate's pinch half-extent + 8 mm (F1: fingertips standing on the object top read ~0; wider means the pads closed on something else or across the wrong axis). A verification failure triggers a **one-shot resample**: the arm retreats to the approach altitude and re-runs the pick once, re-observing first. After the post-action lift, pad contact is **re-verified** (F1). On any failure the gripper reopens and the handler returns `None`. The dispatcher keeps a per-object **3-strike counter** over failed picks (F2): the third strike marks the object ungraspable at the stream layer (see [Robot Control and Streams](Robot_Control_and_Streams)); a later successful pick clears the counter. The grasp sampler (`streams.sample_grasp`) offers, over the estimated box, the top-down grasps whose pinch span fits the 0.076 m opening: yaw 0 for a square footprint, both yaws (shorter span first) for a rectangular one, at the 0.10 and 0.06 m approach altitudes that clear the box top; both IK solvers also require the FK orientation within 10 deg.
+`execute_pick()` runs a choreographed sequence over the object's estimated box; the simulator pose is never read for control. The dispatcher resolves the pick from the registry boxel (centre and box) and refuses a pick whose object has no boxel.
+
+1. **Pose gate (M8).** The pick's `(obj_pose_known ?o)` must still hold in the belief; otherwise the step ends `stale_precondition` and the replan observes first.
+2. **Re-observation.** Before the descent the scene is observed once more (`env.detect_objects` with the arm parked at the approach altitude). The box is re-posed on the fresh detection when it is consistent with the known size (at least the detection minimum of pixels, top within 1 cm), and a shift above 2 mm is logged as a pick re-aim. An occluded or inconsistent detection keeps the registry box.
+3. **Aperture.** The grasp's yaw names the pinch axis (`robot_utils.pinch_axis`: world y at yaw 0, world x at yaw pi/2). The pre-grasp aperture is the estimate's half-extent along it plus 8 mm; with the pick aperture rule on, it also adds the object's pose radius (fully open while the pose is unknown), capped at the 0.04 m finger limit. With M9 and a valid fitted yaw, the pinch is sized on the yawed rectangle along the pads' closing direction (or on the AABB's side, if that is wider), and the descent aims at the rectangle's centre.
+4. **Descent.** In two stages: a horizontal re-aim at the approach altitude (the arm's current height, at least 5 cm above the contact height), then a strictly vertical descent to the contact height: the estimate's top minus a 5 mm grasp margin, floored at the table plus the 35 mm finger-tip depth (a scene may declare its own floor).
+5. **Tactile close** (`robot_utils.close_gripper_until_contact`). The fingers advance 0.5 mm per simulation step under the 60 N budget until both pad links report a contact with a body other than the robot, the table and the ground. The finger position at that moment is the object's measured half-width, and the motors hold `GRIP_SQUEEZE` inside it (0.5 mm by default, set by `--grip-squeeze-mm`) so the pads keep pressing through transport. Pad friction alone carries the object; there is no constraint.
+6. **Verification.** Both pads must be on the object, and the measured half-width must lie between 5 mm and the estimate's pinch half-extent + 8 mm (fingertips standing on the object top read about 0; wider means the pads closed on something else or across the wrong axis). A verification failure triggers a **one-shot resample**: the arm retreats to the approach altitude and re-runs the pick once, re-observing first. With M10 on there is no retry when the pads touched the target. After the post-action lift, pad contact is verified again.
+7. **Failure.** A failed pick reports no held body, and after a failed grip the gripper reopens. The dispatcher then refreshes every OBJECT boxel from a fresh observation (removing objects whose believed region renders empty), and with M10 on it marks the pose of every registered body the pads touched as unknown. The dispatcher keeps a per-object **3-strike counter** over failed picks: the third strike marks the object ungraspable at the stream layer (see [Robot Control and Streams](Robot_Control_and_Streams)).
+
+A verified pick clears the object's symbolic stack relation, as the PDDL pick's conditional effect does, and sets `belief.target_found_in` when the picked object is the target. The dispatcher refuses a pick while the gripper already holds something.
+
+The grasp sampler (`streams.sample_grasp`) offers, over the estimated box, the top-down grasps whose pinch span fits the 0.076 m opening: yaw 0 for a square footprint (sides within 5 mm), both yaws (shorter span first) for a rectangular one, each at the 0.10 and 0.06 m approach altitudes that clear the box top by at least 1 cm. With M9 and a valid fitted yaw, the candidates are the fitted rectangle's own yaws and spans. Both IK solvers also require the forward-kinematics orientation within 10 degrees of the request.
 
 ### place
 
-`execute_place()` first asserts the held object is actually between both finger pads (F1 entry assert -- a transport slip or residual phantom hold raises `EmptyHandError`, which gets its **own** dispatcher path: open gripper, clear held state, refresh object boxels, replan; the audit-#79 `fingers_open` classifier would misfile it as an IK failure). Transit losses have their own per-object 3-strike counter feeding the same giveup as pick failures (review fix -- pick success resets the pick counter, so without this a pick-slip-replan cycle was unbounded); a delivered place or stack clears it. It then lowers to the release height, opens the gripper through the finger motors (no teleport, no constraint -- #P1), runs the tactile half of the drop verification, applies the post-action lift, and runs the observed half. Since 2026-09-19 (WP2b) the release height comes from the held object's **registry box** (rigid size, passed by the dispatcher as `held_aabb`) and the pick's own contact rule (`_grasp_ee_to_obj_z`: the EE-to-object offset the pick established), never from the simulator's pose or AABB of the held body. The audit-#85 15 mm pre-release lift was removed with the weld: the friction grasp holds the cube flat between both pads (pick tilt <= ~1.6 deg observed), so the tilted-corner wedge that motivated it is gone. On success it calls `registry.update_after_place()`, recomputes shadow blockers, mirrors the placed body into the motion planner's world at the release observation's centre (or the intended destination when unobserved), and records the relocation in the belief state.
+`execute_place()` first asserts that the held object is actually between both finger pads. A transport slip or a phantom hold raises `EmptyHandError`, which gets its **own** dispatcher path: open the gripper, clear the held state, mark the object's pose unknown, refresh the object boxels and replan (status `empty_hand`). Transit losses have their own per-object 3-strike counter feeding the same giveup as pick failures; a delivered place or stack clears it.
+
+The place then lowers to the release height, opens the gripper through the finger motors (no teleport, no constraint), runs the tactile half of the drop verification, applies the post-action lift, runs the observed half, and mirrors the placed body into the motion planner's world at the release observation's centre (or the intended destination when unobserved). The release height comes from the held object's **registry box** (rigid size, passed by the dispatcher as `held_aabb`) and the pick's own contact rule (`_grasp_ee_to_obj_z`: the EE-to-object offset the pick established), never from the simulator's pose or AABB of the held body. A release whose fingers opened but whose verification failed clears the held state, marks the pose unknown and refreshes the object boxels; an IK failure keeps the grip and replans.
+
+On success the dispatcher calls `registry.update_after_place()`, carving the consumed free cell around the placed object's render estimate (when the arm hides the object in that render, its known-size box is posed at the destination cell). It then recomputes the shadow blockers and records the relocation in the belief state.
 
 ### stack
 
-`execute_stack()` is like `place` (including the F1 `EmptyHandError` entry assert) but the destination is the support's **registry box** (`support_aabb`: centre and top, re-posed by every observation and by the post-stack refresh, so a settled tower is still followed) and the held object's height is its own registry box; the kin stream and the executor therefore aim at the same belief (WP2b, 2026-09-19). If the contact IK fails from the plan-config seed (which can be stale in a multi-step stack), it retries once from `REST_POSES` before aborting (F4); the retry is accepted only if it stays within 0.9 rad of the arm's current pose on every joint (review fix -- a different IK branch would mean an unplanned, collision-unchecked sweep with the cube in hand). The `on` relation is written from the robot's own verdict (the release observation passed, or `execute_stack` returned `None`); the audit-#40 `_verify_cube_on()` ground-truth check is **scoring only** since the 2026-09-19 review: a disagreement is logged as `PHYSICAL_FAILURE (scoring)` and persisted, and the world-integrity monitor's `off_support` check plus the end-of-run physics check keep the outcome honest.
+`execute_stack()` is like `place` (including the `EmptyHandError` entry assert) but the destination is the support's **registry box** (`support_aabb`: centre and top, re-posed by every observation and by the post-stack refresh, so a settled tower is still followed), and the held object's height is its own registry box; the kin stream and the executor therefore aim at the same belief. If the contact IK fails from the plan-config seed (which can be stale in a multi-step stack), it retries once from `REST_POSES` before aborting; the retry is accepted only if it stays within 0.9 rad of the arm's current pose on every joint, since a different IK branch would mean an unplanned, collision-unchecked sweep with the cube in hand. The `on` relation is written from the robot's own verdict: `execute_stack` returns a configuration only when its release observation passed. The ground-truth `_verify_cube_on()` check is **scoring only**: a disagreement is logged as `PHYSICAL_FAILURE (scoring)` and persisted, and the world-integrity monitor's `off_support` check plus the end-of-run physics check keep the outcome honest.
 
 ### Post-Action Lift and Drop Verification
 
-- **`_apply_post_action_lift()`** raises the end-effector ~0.10 m after pick, place, and stack. It is a workaround for motion-planning fragility and is invisible to the planner (audit #36).
-- **`_release_and_verify_drop()`** is the **tactile** half of the drop verification (audit #80, up to 3 attempts, since 2026-09-19 WP2b): (i) both fingers physically reached max open (>= 0.038 m -- the #P1 analog of the old constraint-gone probe) and (iv) there are zero contacts between the released body and any robot link; a snagged object moves with the arm, which is contact, and the retries are for that. The former simulator-read gates (bottom height, lateral drift, tilt) are print-only `gt-diag` fields now.
-- **`_observe_release()`** is the **observed** half, run after the post-action lift with the hand out of the way: two renders 20 steps apart; the released object's estimated top must be within 2 cm of the support top plus its rigid height (skipped for the tray, a container), its footprint within the rigid size + 1.5 cm and its top not above the expected top + 1.5 cm (upright), and its centre must have moved at most 3 mm (still). An object the render does not show is accepted on the tactile checks and the log says `unobserved`; the next observation (monitor or sense) corrects the belief. The emergency-drop path (`release_held_object_in_place`) re-poses the dropped boxel with the rigid-size refresh, or under the hand when the arm hides it.
+- **`_apply_post_action_lift()`** raises the end-effector 0.10 m after pick, place and stack. It is a workaround for motion-planning fragility and is invisible to the planner.
+- **`_release_and_verify_drop()`** is the **tactile** half of the drop verification (up to 3 attempts, with longer settling on each retry): (i) both fingers physically reached max open (>= 0.038 m) and (ii) there are zero contacts between the released body and any robot link. A snagged object moves with the arm, which is contact, and the retries are for that. The simulator-read quantities (bottom height, lateral drift, tilt) are print-only `gt-diag` fields.
+- **`_observe_release()`** is the **observed** half, run after the post-action lift with the hand out of the way: two renders 20 steps apart. The released object's estimated top must be within 2 cm of the support top plus its rigid height (skipped for the tray, a container), its footprint within the rigid size + 1.5 cm and its top not above the expected top + 1.5 cm (upright), and its centre must have moved at most 3 mm (still). An object the render does not show is accepted on the tactile checks and the log says `unobserved`; the next observation (monitor or sense) corrects the belief.
 
 ---
 
@@ -121,7 +206,7 @@ Dispatched to `handle_sense_action()` in `execution.py`. See **Sensing** below.
 
 ### `sense_shadow_from_render()`
 
-Since #P1 step (3) (2026-08-22) sensing classifies against **one rendered observation** of the fixed camera (TinyRenderer depth + instance segmentation -- identical pixels in GUI and headless mode) instead of privileged `rayTestBatch` body-id casts. The classification grid is still the **shared sense ray grid** (`perception.sense_ray_slices()`, F5 2026-08-21) -- typically ~150-1000 endpoints depending on fragment size -- but each endpoint is now tested by `perception.first_surface_interceptors()`: project the endpoint to its pixel, compare view-axis depths; a rendered surface strictly in front (>3 mm, `SENSE_RENDER_DEPTH_TOL`) means the camera cannot see that endpoint, and the seg mask names the interceptor (the accepted sim-grade identity map standing in for a recognition model). Endpoints outside the image frame are never claimed observed (counted blocked; zero occurrences on the table scenes). Ray-vs-render agreement measured 96.8 % per endpoint over the 20 A/B eval seeds with **zero fragment-level outcome differences and zero found-chain differences** (`tools/_probe_render_sense.py`); the residual disagreements are boundary grazes in both directions. One render per sense action serves the main classification, the sibling batch-sense, the discovery estimates, and the closing AABB refresh -- a single observation instant.
+Sensing classifies a shadow fragment against **one rendered observation** of the fixed camera (TinyRenderer depth plus instance segmentation, identical pixels in GUI and headless mode); no simulator body is queried. The classification grid is the **shared sense ray grid** (`perception.sense_ray_slices()`), whose size depends on the fragment's footprint: 12 mm endpoint spacing on the dense slice plus two coarse 7x7 slices. Each endpoint is tested by `perception.first_surface_interceptors()`: the endpoint is projected to its pixel and the view-axis depths are compared. A rendered surface strictly in front (by more than 3 mm, `SENSE_RENDER_DEPTH_TOL`) means the camera cannot see that endpoint, and the segmentation mask names the interceptor (the sim-grade identity map standing in for a recognition model). Endpoints outside the image frame are never claimed observed; they count as blocked. Against a ray-cast classification over the 20 A/B evaluation seeds, the render classification produced no fragment-level outcome differences and no found-chain differences; the residual per-endpoint disagreements are boundary grazes in both directions. One render per sense action serves the main classification, the sweep over the other fragments, the discovery estimates and the closing AABB refresh, a single observation instant.
 
 | Z Slice | Height | Density |
 |---------|--------|---------|
@@ -129,53 +214,81 @@ Since #P1 step (3) (2026-08-22) sensing classifies against **one rendered observ
 | Mid | `shadow_z_min + 0.33 * height` | 7x7 |
 | High | `shadow_z_min + 0.67 * height` | 7x7 |
 
-Slice heights are clamped inside the fragment's Z range and near-duplicate slices are merged (thin elevated sliver fragments get one real slice instead of three vacuous ones above their top). The dense low slice is the F5 fix: rays terminate at their endpoints, so the old lowest slice at `+0.04` m flew **above** the tops of the post-resize 3-4 cm targets -- no ray could ever hit a table-resting target, every hidden target's fragment was eventually "observed empty", and every holding episode was structurally unwinnable. An endpoint 2 cm above the base lies *inside* any >= 3 cm cube whose footprint contains it, and 12 mm spacing guarantees such an endpoint exists for any cube centred inside the fragment. `perception.grid_would_hit()` answers the same question in pure geometry from the identical endpoint list, so spawn-time findability claims and the physical sense cannot disagree.
+Slice heights are clamped inside the fragment's Z range and near-duplicate slices are merged, so a thin elevated sliver fragment gets one real slice instead of three vacuous ones above its top. The dense low slice sits 2 cm above the fragment base: an endpoint there lies *inside* any target of 3 cm or more whose footprint contains it, and the 12 mm spacing guarantees such an endpoint exists for any cube centred inside the fragment, so a target resting on the fragment base cannot be missed. `perception.grid_would_hit()` answers the same question in pure geometry from the identical endpoint list.
 
 The outcome is one of four:
 
 | Outcome | Condition | Effect |
 |---------|-----------|--------|
-| `found_target` | The target's rendered surface intercepts some grid endpoint (seg-mask id) | Mark the shadow `'found'`; register the target's OBJECT boxel from the same render's estimate (audit #76; a target below `DETECTION_MIN_PIXELS` stays unregistered this round, logged, and the next observation localizes it); proceed to retrieve the target. |
-| `still_blocked` | More than 5% of **some slice's** rays hit an occluder or the robot, none hit the target (F5: fractions are per-slice -- the dense low slice must not dilute a genuinely blocked upper region below the tolerance; the reported fraction is the worst slice's) | **Partial-reveal shrink** (2026-08-21): the fragment is shrunk to the blocked rays' padded bounding box **in all three axes** -- each blocked endpoint is padded by half *its own slice's* X/Y spacing and by the actual Z gap to the neighbouring slice or fragment boundary, so unsampled volume is never claimed observed and the mixed-density grid pads honestly. The clear rays observed the rest of the region empty, so the belief, planner grounding, and GUI wireframe track only what is actually still hidden. Then increment a blocked counter; replan. After 3 strikes the shadow is **parked `'unresolved'`**, not marked empty (#P1 F15(c), 2026-08-22 -- this branch always said "shadow is NOT observed empty" while nonetheless writing `not_here`; parking withholds it from the planner exactly as before, but the belief no longer asserts an absence nobody observed, and the run outcome discloses it). Since #P1 F2 re-keyed `blocks_view_at` to the occluder's *current* boxel, the planner no longer walks into doomed senses after a relocation. The pick giveup that can make a blocker permanent is itself non-absorbing (parole after 4 replans, max 2). |
-| `contains_nontarget` | A non-target body is detected in the shadow | Register the discovered body as a new occluder/shadow **from the same render's AABB estimate** (step 3 -- no `p.getAABB`; a body below the detection minimum stays unregistered this round; when NO discovery clears the whole-frame `DETECTION_MIN_PIXELS` gate, **#P1 F15(b) localizes from what is there** -- the same unprojection is re-run at `min_pixels=1` restricted to the intercepting bodies and the estimate is grown to the `NOMINAL_HIDDEN_EXTENTS` class box centred on that cloud, since the endpoints they intercepted prove they have pixels and those pixels carry depth. Only a genuinely zero-pixel body still burns an audit-#21-style strike, and after 3 such strikes the fragment is **parked `'unresolved'`, never marked empty** -- the observation is evidence of occupancy, and marking `not_here` is what retired the fragment the target was sitting in during run 17-14-10. The unlocalizable strikes use their own counter key so they no longer share a budget with `still_blocked`); mark this shadow empty; replan. **Rediscovery strike counter** (#P1 F9, 2026-08-22): discovering an object that already has a registry OBJECT boxel (a spawn occluder or an earlier discovery) counts a strike; after 3 strikes for the same object its shadows are no longer re-created -- the OBJECT boxel still refreshes for census/collision, only the occlusion model goes un-rebuilt (loud ERROR, belief disclosed as possibly incomplete). Absorbing, mirroring the audit-#21 sense giveup; it closes the bound asymmetry with the blocked-view / pick / transit-loss counters. First discoveries never count. |
-| `clear_but_empty` | The shadow is clear but contains nothing | Mark the shadow `'not_here'`; replan. **Full-registry sweep** (#P1 F16, 2026-08-22, generalising the 2026-08-21 sibling batch-sense): `sweep_all_fragments()` classifies **every** registry shadow fragment against this one render, not just the caster's siblings, and it now runs on the `still_blocked` and F15-unresolved paths too -- a sense that could not settle its own fragment still rendered the whole table, and that observation used to be discarded. Removal criterion is unchanged (delete only on `clear_but_empty`, i.e. every grid endpoint of that fragment was seen), `still_blocked` fragments get the same partial-reveal shrink, `contains_nontarget` fragments are left for a planned sense that can do the discovery bookkeeping, and a `found_target` on another fragment is reported loudly but not acted on (promoting it would mean running the audit-#76 registration chain from inside a sweep). |
+| `found_target` | The target's rendered surface intercepts some grid endpoint (segmentation id). | Mark the shadow `found`; register the target's OBJECT boxel from the same render's estimate (a target below `DETECTION_MIN_PIXELS` stays unregistered this round, is logged, and the next observation localizes it); the plan continues to retrieve the target. |
+| `still_blocked` | More than 5 % of **some slice's** rays hit an occluder or the robot, and none hit the target. The fractions are per slice, so the dense low slice cannot dilute a genuinely blocked upper region below the tolerance; the reported fraction is the worst slice's. | **Partial-reveal shrink**: the fragment is shrunk to the blocked rays' padded bounding box **in all three axes**. Each blocked endpoint is padded by half *its own slice's* X/Y spacing and by the actual Z gap to the neighbouring slice or fragment boundary, so unsampled volume is never claimed observed. The clear rays observed the rest of the region empty, so the belief, the planner grounding and the GUI wireframe track only what is still hidden. Then increment a blocked counter and replan. After 3 strikes the shadow is **parked `unresolved`**, not marked empty: parking withholds it from the planner, the belief does not assert an absence nobody observed, and the run outcome discloses it. The `blocks_view_at` facts are keyed to the occluder's *current* boxel, so a relocation updates what the planner believes blocks the view. A pick giveup that could make a blocker permanent is itself non-absorbing (parole after 4 replans, at most 2). |
+| `contains_nontarget` | A non-target body is detected in the shadow. | Register the discovered body as a new occluder with its own shadow fragments, **from the same render's AABB estimate** (a body below the detection minimum stays unregistered this round). When no discovery clears the whole-frame `DETECTION_MIN_PIXELS` gate, the same unprojection is re-run at `min_pixels=1`, restricted to the intercepting bodies, and the estimate is grown to the `NOMINAL_HIDDEN_EXTENTS` class box centred on that cloud: the endpoints they intercepted prove the bodies have pixels, and those pixels carry depth. Only a genuinely zero-pixel body burns a strike, on its own counter separate from `still_blocked`; after 3 such strikes the fragment is **parked `unresolved`, never marked empty**, because the observation is evidence of occupancy. Otherwise mark this shadow empty and replan. **Rediscovery counter**: discovering an object that already has a registry OBJECT boxel (a spawn occluder or an earlier discovery) counts a strike; after 3 strikes for the same object its shadows are not re-created from then on. The OBJECT boxel still refreshes for census and collision, and a loud error discloses that the belief may be incomplete. First discoveries never count, and neither does the first in-fragment discovery of a body that entered the registry through a whole-workspace observation. |
+| `clear_but_empty` | The shadow is clear but contains nothing. | Mark the shadow `not_here`; replan. **Full-registry sweep**: `sweep_all_fragments()` classifies **every** registry shadow fragment against this one render, not just the caster's siblings, and it also runs on the `still_blocked` and unlocalizable paths, since a sense that could not settle its own fragment still rendered the whole table. A fragment is deleted only on `clear_but_empty`, that is, when every grid endpoint of it was seen. `still_blocked` fragments get the same partial-reveal shrink, `contains_nontarget` fragments are left for a planned sense that can do the discovery bookkeeping, and a `found_target` on another fragment is reported loudly but not acted on. |
 
 ### `handle_sense_action()`
 
-Dispatches on the outcome: updates `BeliefState`, removes emptied shadows from the registry, registers any newly discovered objects, refreshes object AABBs, and triggers re-boxelization. It returns an `ActionResult` whose `continue_` flag tells the dispatcher whether to keep executing the current plan or break to replan.
+Dispatches on the outcome: updates `BeliefState`, removes emptied shadows from the registry, registers newly discovered objects, refreshes object AABBs, and triggers re-boxelization. It returns an `ActionResult` whose `continue_` flag tells the dispatcher whether to keep executing the current plan (only after `found_target`) or to break to replan. Its `reason` is one of `sense_found_target`, `sense_clear_but_empty`, `sense_contains_nontarget`, `sense_still_blocked`, `sense_missing_shadow` or `sense_contains_unlocalizable`, and goes to the ledger.
 
-**The sense observes the whole workspace (#P1 F20, 2026-09-18).** Every outcome branch ends with `register_new_detections()`: any body the sense render detected that has **no registry boxel** becomes an OBJECT boxel at the render estimate -- the belief update the thesis's sensor model prescribes for a sense ("target found, region known-empty, or a new occluder revealed"), applied to the full observation instead of only the named fragment. Before this, objects entered the registry only at the initial observation or when a sense hit them *inside* the sensed fragment, so a target that became plainly visible after its occluders were relocated stayed unknown: run 13-25-19 on seed 999 carried the target in five consecutive sense detection dicts (54 px half behind green, later 267 px in the open) and discarded every one, ending "searched everything, not found". Now a re-detected **search target** is directly pickable (the planner's generic OBJECT-boxel facts satisfy `pick`; `belief.target_found_in` stays unset until the pick sets it, and the replan loop's all-searched exit consults the registry before declaring the target lost); a re-detected **non-target** joins `occluders`, casts its fragments against the current solids **and** the existing fragments (the audit-#68 carve, as the initial observation does), and every new fragment is added to the belief as `unknown` (`BeliefState.add_shadow`; the discovery branch now does the same -- its fragments used to be invisible to `get_unknown_shadows()`). `refresh_object_aabbs()` prints any detection that still has no boxel, so a dropped detection can never again go unnoticed. Seed 999 holding: 3 plans, success -- the plan-2 sense registered the target at 54 px and plan 3 was move + pick.
+**The sense observes the whole workspace.** Every outcome branch ends with `register_new_detections()`: any body the sense render detected that has **no registry boxel** becomes an OBJECT boxel at the render estimate. This is the belief update a sense observation calls for (target found, region known empty, or a new occluder revealed), applied to the full observation instead of only the named fragment.
 
-Review follow-up (same day): after a registration the blocker census (`compute_shadow_blockers`) is re-run over every fragment, since a newly visible body may stand between the camera and an existing fragment and would otherwise be classified as *content* by the next sense; a re-detected body's first in-fragment discovery does not count as an F9 rediscovery; bodies seen below the table surface are logged and not registered; the discovery branch's rediscovery cleanup also removes superseded fragments from the belief (`BeliefState.remove_shadow`); and `_build_init` emits `obj_at_boxel_KIF(o, F)` for every registered OBJECT boxel `o` and every fragment `F`, so an object with a known pose is known to be in no fragment and `sense(t, F)` is no longer groundable for a localized target -- the belief collapses on localization instead of merely being outrun by the cheaper direct pick.
+- A re-detected **search target** is directly pickable: the planner's generic OBJECT-boxel facts satisfy `pick`, `belief.target_found_in` stays unset until the pick sets it, and the loop's all-searched exit consults the registry before declaring the target lost.
+- A re-detected **non-target** joins `occluders`, casts its fragments against the current solids **and** the existing fragments (the cross-shadow carve the initial observation applies), and every new fragment is added to the belief as `unknown` (`BeliefState.add_shadow`).
+- A body seen below the table surface (knocked off) is logged and not registered.
+- `refresh_object_aabbs()` prints any detection that still has no boxel.
+- After a registration the blocker census (`compute_shadow_blockers`) is re-run over every fragment, since a newly visible body may stand between the camera and an existing fragment and would otherwise be classified as *content* by the next sense.
+- The discovery branch's rediscovery cleanup also removes superseded fragments from the belief (`BeliefState.remove_shadow`).
+- `_build_init` emits `obj_at_boxel_KIF(o, F)` for every registered OBJECT boxel `o` and every fragment `F`, so an object with a known pose is known to be in no fragment and `sense(t, F)` cannot be grounded for a localized target: the belief collapses on localization instead of being outrun by the cheaper direct pick.
 
 ### `compute_shadow_blockers()`
 
-Classifies the **same shared sense grid** as the sense (F5; it used to be a single 5x5 mid-height slice that could not see short bodies in front of a fragment's low region) against **one rendered observation** (#P1 step 3 -- `perception.first_surface_interceptors` on TinyRenderer depth + segmentation, exactly like `sense_shadow_from_render`; the census and the sense now share the observation channel as well as the grid geometry) to determine the objects in the camera-to-shadow corridor. Blocker selection is **tolerance-aligned** with the sense classifier: an object is listed only if removing it is needed to bring every slice's blocked fraction under the shared 5% marginal tolerance (`perception.SENSE_MARGINAL_BLOCKED_FRACTION`) -- exactly the condition under which the sense would return `still_blocked` because of it. Any-hit listing would pin a shadow blocked over single grazing rays the sense itself tolerates (`blocks_view_at` is keyed to the blocker's current boxel), forcing pointless relocate-again plans. An empty blocker list is therefore a legitimate state: the shadow is effectively view-clear and directly sensable. The parent-relationship fallback (creating occluder added when rays hit nothing) is now gated on face-adjacency -- it exists for shared-face grazes and must not re-pin a relocated creator. The resulting `shadow_occluder_map` feeds `blocks_view_at` facts to the planner.
+Classifies the **same shared sense grid** as the sense against **one rendered observation** (`perception.first_surface_interceptors` on TinyRenderer depth and segmentation, exactly like `sense_shadow_from_render`, so the census and the sense share the observation channel as well as the grid geometry) to determine the objects in the camera-to-shadow corridor. Blocker selection is **tolerance-aligned** with the sense classifier: an object is listed only if removing it is needed to bring every slice's blocked fraction under the shared 5 % marginal tolerance (`perception.SENSE_MARGINAL_BLOCKED_FRACTION`), which is exactly the condition under which the sense would return `still_blocked` because of it. Any-hit listing would pin a shadow blocked over single grazing rays the sense itself tolerates (`blocks_view_at` is keyed to the blocker's current boxel), forcing pointless relocate-again plans. An empty blocker list is therefore a legitimate state: the shadow is effectively view-clear and directly sensable. The parent-relationship fallback (the creating occluder is added when no ray hits anything) is gated on face adjacency, since it exists for shared-face grazes and must not re-pin a relocated creator. The resulting `shadow_occluder_map` feeds the `blocks_view_at` facts to the planner.
 
 ---
 
 ## World Eye (textual snapshots)
 
-`world_eye.py` (2026-09-18) writes `eye.log` (human-readable blocks) and `eye.jsonl` (one JSON record per snapshot) into the run directory, GUI and headless alike. A snapshot is taken at every decision and observation point of the sense-plan-act loop -- the initial observation, every replan (with the planner's init facts and the chosen plan), before every executed action, every sense observation (with the camera view and detections), and the final state -- and records, for every object, the true simulator pose, the believed registry boxel and their distance, the visible pixel count, every shadow fragment with its belief status and blockers, the free-cell list, the belief, and a downsampled ASCII rendering of the segmentation mask (objects by letter, `#` robot, `.` table). Ground truth is read for logging only; nothing feeds the planner. One compact `[eye #k]` line per snapshot also goes to the run log. Query a run with `tools/eye.py <run> --list | --index k | --plan n | --step s | --wall t | --tag text | --diff a b | --audit`. Every rendered snapshot also records, per object, which body the camera sees at the object's centre instead of the object (`hidden_by`, the sense's own first-surface test on one point). `--audit` derives the judgements a reader would otherwise script: plans that put one object down twice, placements that cut another body's visible pixels or put the placed body in front of it, who hides whom per observation, and per object whether it was ever a blocker of an unknown fragment, ever in a plan, ever moved (a body that never blocked anything gave the planner no reason to relocate it). The F17 telemetry stream remains the per-step physics record; the eye is the per-decision state record. `tools/prune_runs.py` implements the retention policy (keep two runs per week older than two weeks; runs named in PAPER_AUDIT.txt are protected; dry-run unless `--apply`).
+`world_eye.py` writes `eye.log` (human-readable blocks) and `eye.jsonl` (one JSON record per snapshot) into the run directory, GUI and headless alike. A snapshot is taken at every decision and observation point of the sense-plan-act loop: the initial observation, every replan (with the planner's init facts and the chosen plan), before every executed action, every sense observation (with the camera view and detections), after every place and stack, and the final state. It records, for every object, the true simulator pose, the believed registry boxel and their distance, the visible pixel count, and which body the camera sees at the object's centre instead of the object (`hidden_by`, the sense's own first-surface test on one point). It also records every shadow fragment with its belief status and blockers, the free cells, the belief, and a downsampled ASCII rendering of the segmentation mask (objects by letter, `#` robot, `.` table). Ground truth is read for logging only; nothing feeds the planner. One compact `[eye #k]` line per snapshot also goes to the run log.
+
+The camera image `eye_<k>_camera.png` and, under the GUI, the user's viewpoint `eye_<k>_gui.png` exist for local debugging. They are written only with `--save-screenshots on`, and never when the environment variable `BOXEL_EYE_IMAGES` is `0`.
+
+Query a run with `tools/eye.py <run> --list | --index k | --plan n | --step s | --wall t | --tag text | --diff a b | --audit`. `--audit` derives the judgements a reader would otherwise script: plans that put one object down twice, placements that cut another body's visible pixels or put the placed body in front of it, who hides whom per observation, and per object whether it was ever a blocker of an unknown fragment, ever in a plan, ever moved (a body that never blocked anything gave the planner no reason to relocate it). The telemetry stream (`telemetry.log` and `telemetry.jsonl`, on by default for headless runs) is the per-step physics record; the eye is the per-decision state record.
+
+**Retention.** `tools/prune_runs.ps1` implements the retention policy for run data: a run directory whose newest file is older than one day has its text files (`.log`, `.jsonl`, `.pkl`, `.pddl`, `.sas`, `.txt`) gzipped in place, and one older than 14 days is deleted. A directory that holds a git-tracked file counts as evidence and is never touched. `tools/prune_screenshots.ps1` deletes the eye images after seven days. Both are dry runs unless given `-Apply`, and a daily scheduled task applies each.
 
 ---
 
-## World-Integrity Monitor (#P2)
+## World-Integrity Monitor
 
-`execution.world_integrity_check` runs after every executed move, pick, place and stack (`test_full_pipeline._integrity_after`, 2026-09-19). One render (`env.detect_objects`, the sense action's own channel; the simulator is never read) reconciles every registered OBJECT boxel with what the camera shows -- the held body is excluded (F26) and the tray is fixed. Verdicts: **knocked_off_table** (the detection lies wholly below the table surface), **lost** (no detection and the believed region renders empty on every sense slice), **disturbed** (detected more than 15 mm from the believed centre; the boxel is re-posed with the rigid-size fusion), **toppled** (the raw detection is far lower and wider than the rigid box; the box is re-initialised from the detection), **off_support** (believed stacked but the bottom is no longer at the support's top within 2 cm; the on-relation is dropped so the planner re-stacks). Knocked-off and lost bodies are retired; their shadow fragments are removed only where the same render observes them empty, and kept as caster-less unknown regions otherwise. The render's detections also go through `register_new_detections` (a body partly behind the arm in that render is left for a clearer one), so a body uncovered by a knocked-away occluder enters the belief at once; a registration counts as a belief change. Reactions: a goal-critical object that fell off the table ends the episode honestly (`exit_reason knocked_off_table`); a lost one keeps the loop alive (it may resurface through re-detection) and, if it never does, the run ends as `target_lost` rather than as an exhausted search; any other belief change with an empty hand breaks the plan for a replan, at most three times per disturbed body per plan (the suppression is printed); while holding, the plan continues and the release observation and the next replan absorb it. The held object gets no location fact while held. After events the census is re-run and the motion planner's world is re-synced from the belief. `refresh_object_aabbs` keeps a body whose box lattice has any point behind the robot in the render at its last estimate (a partial cloud's centre is off by centimetres), and a refresh that moves a body marks free space dirty. Telemetry's ground-truth `DISTURBED` / `TOPPLE` / `OFF_SUPPORT` events remain the validation labels for these verdicts in the run log. Physical stack failures are counted per (object, support) and the third ends the episode honestly (`stack_giveup`, F28). `timing_summary.json` carries `integrity_events`, their kinds, `stack_fail_counts`, `blocked_giveup_shadows` and `pick_giveup_objects` (CB#124); a SUCCESS with integrity events prints "not a clean success" (F18). The motion planner's collision world (`env.sync_to_plan_client(registry=)`) is posed from the belief at every replan: the robot's joints, the static plane, table and tray at their true poses, every other body at its registry centre upright, and bodies the belief does not hold parked out of the workspace -- the planner cannot avoid what the robot does not know is there (#P1 inventory item (j), WP2c).
+`execution.world_integrity_check` runs after every executed move, pick, place and stack (`test_full_pipeline._integrity_after`). One render (`env.detect_objects`, the sense action's own channel; the simulator is never read) reconciles every registered OBJECT boxel with what the camera shows. The held body is excluded and the tray is fixed. The verdicts:
+
+| Verdict | Condition | Effect |
+|---------|-----------|--------|
+| `knocked_off_table` | The detection lies wholly below the table surface (its top more than 2 cm under it). | The object's boxel is removed (`retire_lost_objects`). |
+| `lost` | No detection, and the believed region renders empty on every sense slice. | The object's boxel is removed (`retire_lost_objects`). |
+| `disturbed` | Detected more than 15 mm from the believed centre. | The boxel is re-posed with the rigid-size fusion; without a complete detection its pose becomes unknown. |
+| `toppled` | The raw detection is more than 3 cm lower and more than 3 cm wider than the rigid box. | The box is re-initialised from the detection and its pose becomes unknown. |
+| `off_support` | Believed stacked, but the bottom is not within 2 cm of the support's top (a tray support is exempt). | The on-relation is dropped so the planner re-stacks. |
+
+When a body's boxel is removed, its shadow fragments go only where the same render observes them empty; the others are kept as unknown regions without a caster. The render's detections also go through `register_new_detections` (a body partly behind the arm in that render is left for a clearer one), so a body uncovered by a knocked-away occluder enters the belief at once; a registration counts as a belief change.
+
+**Reactions.** A goal-critical object that fell off the table ends the episode (`exit_reason knocked_off_table`). A lost goal object keeps the loop alive, since it may resurface through re-detection; if it never does, the run ends as `target_lost` rather than as an exhausted search. Any other belief change with an empty hand breaks the plan for a replan, at most three times per disturbed body per plan (the suppression is printed). While holding, the plan continues and the release observation and the next replan absorb the change. The held object gets no location fact while held. After events the census is re-run and the motion planner's world is re-synced from the belief.
+
+`refresh_object_aabbs` keeps a body whose box lattice has any point behind the robot in the render at its last estimate (a partial cloud's centre is off by centimetres), and a refresh that moves a body marks free space dirty. Telemetry's ground-truth `DISTURBED` / `TOPPLE` / `OFF_SUPPORT` events are the validation labels for these verdicts in the run log. `timing_summary.json` carries `integrity_events`, their kinds, `stack_fail_counts`, `blocked_giveup_shadows` and `pick_giveup_objects`, and a SUCCESS with integrity events prints "not a clean success".
+
+The motion planner's collision world (`env.sync_to_plan_client(registry=)`) is posed from the belief at every replan: the robot's joints, the static plane, table and tray at their true poses, the held body at the end effector, every other body at its registry centre upright, and bodies the belief does not hold parked out of the workspace. The planner cannot avoid what the robot does not know is there.
 
 ---
 
 ## Goal Verification
 
-A run is only reported as a success when the physics confirms it -- symbolic belief alone is not trusted (audit S-18, #40):
+A run is only reported as a success when the physics confirms it; symbolic belief alone is not trusted.
 
 | Goal | Verifier | Check |
 |------|----------|-------|
-| `holding` | `_verify_holding()` | The dispatcher's held body is the target AND both finger pads press it with >= 0.5 N summed normal force (#P1: a live friction pinch, no constraint). |
-| `stack` / `find-and-tray-stack` | `_verify_goal_physics()` | Walks the goal AST: `_verify_cube_on()` (cube bottom matches support top within 5 mm and is within its XY footprint) and `_verify_on_table()`. A symbolic success the physics rejects is `physics_mismatch` for stack goals too since 2026-09-19 (it used to fall through to `timeout`, CB#122). |
+| `holding` | `_verify_holding()` | The dispatcher's held body is the target AND both finger pads press it with >= 0.5 N summed normal force (a live friction pinch, no constraint). |
+| `stack` / `find-and-tray-stack` | `_verify_goal_physics()` | Walks the goal AST: `_verify_cube_on()` (cube bottom matches the support top within 5 mm and is within its XY footprint; for the tray, the bottom lies within the tray's height range) and `_verify_on_table()` (bottom within 5 mm of the table surface). |
 
-These verifiers score; they do not feed the robot. The holding loop itself ends when the target body is held (F29), not when the belief says "found".
+A symbolic success the physics rejects is `physics_mismatch` for every goal kind. These verifiers score; they do not feed the robot.
 
 ---
 
@@ -188,50 +301,87 @@ The argument parser lives in `run_logger.py` (`parse_pipeline_args`).
 | `--no-gui` | flag | off | Run headless. |
 | `--no-boxel-viz` | flag | off | Keep the GUI but skip drawing boxel overlays. |
 | `--show-free` | flag | off | Include free-space boxels in the overlay. |
-| `--log-level` | `smart`/`normal`/`quiet`/`verbose` | `smart` | Console verbosity (the log file always captures DEBUG). |
+| `--log-level` | `smart`/`normal`/`quiet`/`verbose` | `smart` | Console presentation. `smart` shows the curated console (see **Logging and Reporting**) and sends the raw stdout and stderr of the whole process to `<run_dir>/console_debug.log`. `normal`, `quiet` and `verbose` leave stdout raw and set the console logging level to INFO, WARNING and DEBUG (`verbose` also asks PDDLStream for verbose output). The log file always captures DEBUG. |
 | `--scene` | `default`/`mixed`/`scalability`/`stack`/`random-pairs` | `default` | Scene preset. |
 | `--goal` | `holding`/`stack`/`find-and-tray-stack` | `holding` | Goal mode. |
 | `--n-occluders` | int | `3` | Occluder count (scalability / random-pairs). |
 | `--n-targets` | int | `4` | Target count (scalability). |
-| `--n-hidden` | int | `0` | Targets guaranteed hidden at spawn (audit #29). |
+| `--n-hidden` | int | `0` | Targets guaranteed hidden at spawn (scalability scene with `--goal holding` or `find-and-tray-stack`; needs `--n-occluders` >= 1; capped at `--n-targets`). |
 | `--n-extra-distractors` | int | `0` | Extra visible distractors in random-pairs. |
-| `--n-objects` | int | `3` | Cube count for the stack scene. |
+| `--n-objects` | int | `3` | Cube count for the stack scene (at least `--stack-height` cubes are spawned). |
 | `--stack-height` | int | `2` | Tower height for `--goal stack`. |
-| `--seed` | int | `0` | Random seed for procedural scenes. |
-| `--allow-unwinnable` | flag | off | Inspection mode: downgrade the find-and-tray-stack role-split rejection to a warning and run anyway (never in evals). `--seed-retry` and the F5 winnability gate were removed 2026-08-23. |
+| `--seed` | int | `0` | Random seed for scene placement. It also seeds Python's `random` and `numpy.random` (target choice, PDDL init order, IK sampling, RRT choices); FastDownward's own tie-breaking is not seeded. `--scene random-pairs` without `--seed` draws and prints a fresh seed. |
+| `--allow-unwinnable` | flag | off | Inspection mode: downgrade the pre-flight's find-and-tray-stack role-split rejection to a warning (never in evals). |
 | `--baseline` | `semantic`/`uniform` | `semantic` | Free-space discretization. |
-| `--uniform-cell-size` | float | `0.05` | Uniform-grid cell edge length (with `--baseline uniform`). |
-| `--min-boxel-size` | float | `None` | Minimum semantic octree leaf size (audit #77); unset uses the auto-cell floor. |
+| `--uniform-cell-size` | float | `0.05` | Uniform-grid cell edge length in metres (with `--baseline uniform`); raised to the auto cell when smaller than the largest object. |
+| `--min-boxel-size` | float | `None` | Minimum semantic octree leaf size; unset uses the auto-cell floor. |
 | `--unit-costs` | flag | off | Override domain action costs with uniform cost 1. |
 | `--max-plan-time` | float | `1800.0` | Per-call PDDLStream time budget in seconds. |
+| `--planner` | `ff-astar2`/`ff-astar1`/`ff-astar`/`ff-wastar1`/`ff-wastar2`/`dijkstra` | `ff-astar2` | The FastDownward search PDDLStream runs for every action-plan search. `ff-astar2` is PDDLStream's own (eager weighted A* with the FF heuristic doubled); `ff-astar1` uses weight 1 (avoids place-then-pick detours, slower on some seeds); `ff-astar` is plain A* with FF and no preferred operators; `dijkstra` is blind, cost-optimal and slow. |
+| `--sense-gate` | `off`/`strict` | `off` | What `boxel_fits` means for `sense`. `off`: every view-clear fragment is sensable. `strict`: only fragments in which a target-class box can rest fully occluded. |
+| `--corridor-test` | `cell+object`/`object` | `cell+object` | How placement-blocking corridor facts are tested. `cell+object`: the free cell's own AABB at the census margin plus per-object virtual boxes at the looser margin. `object`: virtual boxes only, the volume the census will see after the place. |
+| `--search-sample-ratio` | float | `None` | The sampling-to-search budget ratio of PDDLStream's adaptive loop. Unset uses the pipeline's 0.25 (`SEARCH_SAMPLE_RATIO`); the library's own default is 1.0. |
+| `--path-check-step` | float | `None` | Resolution of every motion-plan collision check, in radians of the largest-moving joint between consecutive samples. Unset checks a fixed 8 samples per edge; 0.0286 gives the finer check an RRT edge already gets. |
+| `--path-check-diag` | flag | off | Report, for every trajectory the motion stream yields, how many interior segments pass only with the gripper relaxed. |
+| `--m8` | `off`/`on` | `on` | Pose-gated pick, view-clear sense configurations and the wrist-camera `observe` action (loads the generated domain). |
+| `--m9` | `off`/`on` | `on` | Object-fitted grasps (yaw and extents of the top-face rectangle) instead of the AABB grasp candidates. |
+| `--m10` | `off`/`on` | `on` | A failed pick that touched the target makes its pose unknown (no in-action retry). |
+| `--pick-aperture-from-pose` | `off`/`on` | `on` | Open the pads to the pinch half-width plus the pose radius plus 8 mm (capped at the finger limit). |
+| `--sense-over-region` | `off`/`on` | `on` | Offer facts that let a plan sense from the target's pick configuration over the region when the arm there does not block the eye's view, then pick from there. Off: every sense returns to a static sensing configuration first. |
+| `--search-effort-weight` | number or `off` | `1` | PDDLStream's `solve(effort_weight=...)`: a number weighs a stream result's effort against action cost in the optimistic search, so the search prefers results already refined. `off` leaves PDDLStream's own default, no weighting. |
+| `--search-initial-complexity` | int | `3` | PDDLStream's `solve(initial_complexity=...)`: the stream complexity level the adaptive loop starts at. A pick needs a grasp, a kinematic solution and a motion, three stream levels. `0` is PDDLStream's own default. |
+| `--m8-init-cache` | `off`/`on` | `on` | Reuse M8's look and fixed sense renders between two planner calls while no body of the plan twin has moved. Off: render them at every call. |
+| `--continue-after-observe` | `off`/`on` | `on` | After an observe that confirmed the target's pose within the commit margin, go on with the plan. Off: replan after every observe. |
+| `--grip-squeeze-mm` | float | `0.5` | How far inside the measured width the pick's close holds the pads, in mm. |
+| `--save-screenshots` | `off`/`on` | `off` | Save the world eye's camera image (and, under the GUI, the GUI image) at every snapshot. Debugging only. |
+| `--telemetry` / `--no-telemetry` | flag | headless on, GUI off | Force the world telemetry recorder on or off. |
+| `--telemetry-period` | float | `0.05` | Telemetry frame cadence in simulated seconds. |
+| `--telemetry-heartbeat` | float | `0.5` | Cadence in simulated seconds of the compact where-is-everything dump in the main run log. |
 
-Some flags auto-promote the scene (e.g. `--n-hidden > 0` with `--goal holding` promotes `default` to `scalability`; `--goal stack` promotes to the `stack` scene).
+Some flags auto-promote the scene:
+
+- `--goal holding` on the `default` scene becomes `scalability` when `--n-hidden > 0`, `--n-occluders` or `--n-targets` is given.
+- `--goal stack` on the `default` scene becomes the `stack` scene.
+- `--scene random-pairs` takes `--goal holding` or `find-and-tray-stack`, needs `--n-occluders` >= 1, rejects an explicit `--n-hidden` or `--n-targets` (the hidden count is drawn from `[1, --n-occluders]` per seed), and raises `--n-extra-distractors` to 1 for find-and-tray-stack.
+
+### Launcher
+
+`run.ps1` (repository root, PowerShell) starts a run in one word; pointer scripts on the PATH make `run` and `boxels` work from any directory.
+
+| Command | Starts |
+|---------|--------|
+| `run boxels` (or `boxels`) | `test_full_pipeline.py` on a `random-pairs` holding scene in the GUI, with the same console and planner. Options: `-Seed` (0), `-Scene` (`random-pairs`), `-Goal` (`holding`), `-Occluders` (2), `-Headless`. |
+| `run tampura` (or `run`) | The bridge episode on TAMPURA's find_dice in the GUI (`tampura_bridge/run_bridge_on_finddice.py`). Options: `-Seed`, `-Headless`. |
+| `run ps`, `run kill` | List the pipeline processes alive in WSL, or end all of them. |
+| `run help` | Print the options; `-DryRun` prints the command instead of running it. |
+
+Further options for both targets: `-Off` (M8, M9, M10 and the aperture rule off), `-Squeeze <mm>`, `-Screenshots`, `-Music`, `-Sfx`, `-Voice` (see **The curated console**) and `-Args '<more pipeline flags>'`. The launcher refuses to start while another pipeline run is going, because the PDDLStream temp directory is shared. Closing the GUI window or pressing Ctrl-C ends the run for good: a closed window leaves PyBullet's client busy-waiting in C at full CPU, so the launcher polls the run as a child process, watches its window, and ends what is left with `tools/run_procs.sh`. `tools/make_icon.py` draws the launcher's icon (`tools/boxels.ico`) for a desktop shortcut.
 
 ---
 
 ## Concrete Scenario Walkthrough
 
-A typical `--goal holding` run on the default scene (3 occluders, 4 targets):
+A `--goal holding` run on a `random-pairs` scene with two occluders (`--scene random-pairs --seed 0 --n-occluders 2`): `red_object` and `green_object` stand in front of the camera, and the target `orange_object` hides behind `green_object`.
 
 ### Perception
 
-The rendered observation detects the visible objects (`perception.detect_objects_from_render`); one target is hidden behind an occluder and shows zero segmentation pixels. Every estimate rests on the highest support under its footprint (`_rest_on_support`, F22 2026-09-19): the fixed camera never observes a resting body's bottom, so a bottom above the table is lowered onto another detection whose footprint overlaps this one's and whose top is at or below it (a stacked cube keeps its support, tray contents keep the rim cut) or else onto the table; a cloud wholly below the table is left alone (a body that fell off). Before this, a half-hidden occluder was a floating slice that cast no shadow at all. `generate_boxels()` produces object and shadow boxels from the AABB estimates; free-space generation and merging yield the free-space cells; the `BoxelRegistry` is assembled.
+The rendered observation detects the visible objects (`perception.detect_objects_from_render`); the hidden target shows zero segmentation pixels and is not detected. `generate_boxels()` produces object and shadow boxels from the AABB estimates, so each occluder casts its shadow fragments; free-space generation and merging yield the free-space cells; the `BoxelRegistry` is assembled. Every estimate rests on the highest support under its footprint, so a half-hidden occluder is still a box standing on its support and casts its shadow.
 
 ### Scenario
 
-The hidden target is selected as the search objective. `compute_shadow_blockers()` finds that `shadow_001` is blocked by `red_object`.
+The hidden target is selected as the search objective. `compute_shadow_blockers()` finds that `shadow_of_red_object` is blocked by `red_object` and `shadow_of_green_object` by `green_object`.
 
 ### Plan #1
 
-The planner produces: move to `red_object`, pick it up, move to a free-space boxel, place it there, sense the now-clear `shadow_001`, move to the target, pick it up.
+The planner produces, for example: move to `red_object`, pick it up, move to a free-space boxel, place it there, move to the sensing configuration `view__q_home`, sense the cleared `shadow_of_red_object`, move to the target, pick it up. The last two actions are optimistic: the plan assumes the sense finds the target.
 
 ### Execution
 
-The move/pick/place actions relocate the occluder. The `sense` action moves the arm clear, fires the shared sense ray grid, and -- if a ray hits the target -- returns `found_target`. The remaining move/pick actions retrieve the target. `_verify_holding()` confirms success.
+The move, pick and place actions relocate the occluder. The `sense` action fires the shared sense ray grid against one render and, if an endpoint's first surface is the target, returns `found_target`; the remaining move and pick actions retrieve the target. `_verify_holding()` confirms success.
 
 ### Alternative: Target Not in the First Shadow
 
-If sensing returns `clear_but_empty`, the belief state marks `shadow_001` known-empty, the registry is re-boxelized, and Plan #2 is generated -- it moves a different occluder and senses a different shadow. Each replan searches strictly fewer shadows, converging in at most N cycles.
+If sensing returns `clear_but_empty` (here `shadow_of_red_object` holds nothing), the belief marks the shadow known-empty, the registry is re-boxelized, and Plan #2 is generated. It relocates a different occluder (`green_object`), moves to a sensing configuration such as `view__sense_retract_0`, senses `shadow_of_green_object` and finds the target there. A sense that finds the region empty removes that fragment from the unknown set, together with every other fragment the same render shows empty; a discovery adds the discovered object's own fragments to the belief as unknown.
 
 ---
 
@@ -239,20 +389,76 @@ If sensing returns `clear_but_empty`, the belief state marks `shadow_001` known-
 
 `run_logger.py` provides:
 
-- **`RunLogger`** -- tees stdout to both the console and a timestamped log file (`logs/run_<timestamp>/run_<timestamp>.log`), with a DEBUG-level file handler and a console handler at the selected verbosity. For `--log-level smart`, the console stream is wrapped in `SmartConsoleFilter` (`smart_filter.py`), which collapses PyBullet/PDDLStream boilerplate into a readable narrative while passing through anything unrecognized.
-- **`report_run_outcome()`** -- classifies the run (success, `planner_failed`, `no_plan_binding_death` (#P1 F7: action skeletons existed but stream binding never delivered values -- see [Planning System](Planning_System)), `pick_giveup` (#P1 F2), `no_plan_while_holding` (2026-08-21), `drop_failed`, `physics_mismatch`, `all_searched`, `timeout`, ...), prints planning-time statistics, and writes **`timing_summary.json`** -- the metrics artefact consumed by the [Evaluation Framework](Evaluation_Framework). It records the run config, success flag, plan count, sense-action count, per-call planning times, boxel counts and volumes per replan, and init-state fact counts.
+- **`RunLogger`**: tees stdout to both the console and a timestamped log file (`logs/run_<timestamp>/run_<timestamp>.log`), with a DEBUG-level file handler and a console handler at the selected verbosity. It also opens the run ledger. For `--log-level smart` it attaches the curated console (below); the other levels leave stdout raw.
+- **`report_run_outcome()`**: classifies the run, prints the summary and the planning-time statistics, writes **`timing_summary.json`**, and hands its numbers to the console's closing block.
 
-Each run directory contains the full log, `boxel_data.json`, the exported PDDL problem, and `timing_summary.json`.
+The classification is the run's `exit_reason`, null on success:
+
+| `exit_reason` | Meaning |
+|---------------|---------|
+| `all_searched` | No fragment is unknown and the holding target was never registered. |
+| `target_lost` | The target was seen, then lost from view, and never re-detected. |
+| `pick_giveup` | A goal object was withdrawn from the grasp stream after 3 failed picks. |
+| `stack_giveup` | One (object, support) pair failed 3 physical stack attempts. |
+| `planner_failed` | The planner returned no plan. |
+| `no_plan_binding_death` | No plan although action skeletons existed: stream binding never delivered values (see [Planning System](Planning_System)). |
+| `no_plan_while_holding` | Neither the mission nor a disposal place is plannable with an object in hand. |
+| `knocked_off_table` | A goal-critical object fell off the table. |
+| `physics_mismatch` | The symbolic goal held, but the physics check disagreed. |
+| `home_not_reached` | Two consecutive planned moves to `q_home` failed the at-home test (only with a declared goal configuration). |
+| `timeout` | The eval runner killed the cell at its per-cell wall-clock budget; a failed run that reaches the report with no other reason gets the same label. |
+
+`timing_summary.json` is the metrics artefact consumed by the [Evaluation Framework](Evaluation_Framework). It records the run config (with `effective_min_boxel_size`), the success flag and `exit_reason`, the plan count and sense-action count, an `m8` block (observe count, parked objects, per-plan view-fact statistics) when M8 is on, the total and per-call planning times, the physical failures per action and at the goal, the integrity events with their count and kinds, `stack_fail_counts`, `blocked_giveup_shadows`, `pick_giveup_objects`, the boxel counts per replan, the end-of-run boxel counts and volumes by type, and the init-state fact total with its per-predicate breakdown.
+
+Programmatic callers choose a raw level. `eval_runner.py` runs each cell with `--log-level quiet --no-telemetry` (the per-step recorder stays out of the measured wall-clock) and reads `timing_summary.json`; a cell that times out, crashes or leaves no summary gets a stub row. The A/B harness of the eval skill (`tools/_eval_ab.py`, kept untracked and regenerated from the skill's listing) uses `--log-level normal` because it reads `SUCCESS!`, `Plans executed` and the planning times from the pipe, and the smart level keeps those lines in the run's files.
+
+### The run directory
+
+| File | Content |
+|------|---------|
+| `run_<timestamp>.log` | The full log: the stdout tee plus DEBUG logging. |
+| `console_debug.log` | Smart level only: the raw stdout and stderr of the whole process (PyBullet's messages, TAMPURA's logger, PDDLStream's iteration and summary dumps, FastDownward), plus every console line mirrored as `[console] ...`. |
+| `ledger.jsonl` | The run ledger (below). |
+| `boxel_data.json` | The initial boxel registry. |
+| `problem_debug.pddl`, `problem_initial.pddl` | The exported initial PDDL problem: the export is written as `problem_debug.pddl` and copied as `problem_initial.pddl`. |
+| `eye.log`, `eye.jsonl` | World-eye snapshots; the PNG images only with `--save-screenshots on`. |
+| `telemetry.log`, `telemetry.jsonl` | World telemetry (on by default for headless runs). |
+| `timing_summary.json` | The metrics artefact. |
+
+**The ledger** is an append-only event stream, one JSON object per line, opened by `RunLogger`. It holds the domain and stream files the planner loaded (with SHA-256 hashes) and the switches in force; every `plan()` result (mission or disposal); every dispatched step and how it ended (`step`, `step_end`; rows written in between carry the plan and step number); the runtime motion re-solve before a move (`move_resolve`); the commanded destination of a place (`place_target`); the sense and observe results; the at-home test; and one provenance row per belief change of a shadow fragment (`belief`, naming the observation channel behind it). Writing an event never feeds a decision, and a write that fails is counted, printed and recorded when the ledger closes. `tools/bridge_gates.py ledger <run_dir>` checks a ledger, and `tools/episode_metrics.py` reads a run's ledger, eye records and timing summary to tabulate its time and action metrics (planning time, steps by kind, time per kind).
+
+### The curated console
+
+At `--log-level smart` the terminal shows a narration written by `console_ui.py` instead of the raw stream (`smart_filter.py` is in the repository, but nothing imports it). `console_ui.install_early()` runs at the top of each entry point (`test_full_pipeline.py` and the bridge driver), before PyBullet is imported: it duplicates the terminal's file descriptor for its own output, points file descriptors 1 and 2 at a debug file so that C-level prints (PyBullet, FastDownward) cannot reach the terminal, and prints the banner. `RunLogger` then attaches the console, which moves the debug file to `<run_dir>/console_debug.log`; until a run directory exists (a start that stops at an argparse error or a pre-flight rejection), the debug file lives in `~/.cache/semantic_boxels/`. The pipeline's own `print` output keeps flowing into the run log through the logger's stdout tee; the console reads that stream and the ledger rows to decide what to show, and nothing in it feeds a decision.
+
+What the terminal shows, in the order of a run:
+
+1. A banner, then `Starting up` with the start-up notes, and `ready` with the elapsed time once the run directory exists.
+2. `Mission: ...` with the run id, the scene and the switches.
+3. What the robot sees and is after: `I see N objects on the table and K spaces hidden behind them.` and `I am after <target>. ...`, with the oracle's note about where the target hides.
+4. For each planner call, a `Thinking` line (its context: what is in the hand and how many spaces are still unchecked) completed in place with the number of steps and the planning time, followed by one sentence of intent such as `I will look closer at x, pick it up, set it down on a free spot, ...`. A disposal plan reads `Thinking... where to put x down`.
+5. One line per step in the first person (`Moving in for a look at`, `Picking up`, `Setting x down on a free spot`, `Looking into the space behind x for y`, `Going home`), completed in place with the step's time and its outcome (`done`, `found it`, `nothing there, replanning`, `failed: <reason>, replanning`). Notable observations appear as indented lines under the step, for example `I have a firm grip on x: its half-width is 33.1 mm, I expected 35.0 mm`.
+6. Warnings: the pipeline's `ERROR`, `WARNING`, `NOTE:` and `PHYSICAL_FAILURE` lines, and the pre-flight and seed notes, appear verbatim as warning lines.
+7. The end: a rule, then `Done.` with what is held, or `Failed.` with the reason and the exit reason, one line of statistics (where the target was found, spaces searched, plans, steps done and failed, planning time, total time) and the run directory.
+
+Internal names are phrased as places: a free-space boxel is `a free spot`, `shadow_of_x` is `the space behind x`, a view configuration is `a look at x` or `a step back`, and `q_home` is `home`; object names appear as they are.
+
+While the robot starts up, plans or executes a step, a small colour animation of the action (one sprite per action from `console_art.py`, generated by `tools/sprite_tool.py` from `tools/sprites/*.txt`) is drawn beside a status line. The full view needs a terminal of at least 48 columns and 12 rows; a narrower terminal gets a one-line status; a captured console (a file, not a terminal) gets plain text without colour or animation. A locale without UTF-8 gets ASCII stand-ins for the glyphs.
+
+Sound is opt-in. `SB_AUDIO=on` plays synthesized retro music and effects through Windows (`console_audio.py`, `tools/console_speaker.ps1`), `SB_AUDIO=sfx` the effects only, and `SB_VOICE=on` adds a spoken narration; the launcher sets them with `-Music`, `-Sfx` and `-Voice`.
+
+While the console is installed, SIGINT is set to its default action (terminate), so Ctrl-C ends the process at once even when PyBullet's client is stuck in C code.
 
 ---
 
 **See Also:**
-- [Planning System](Planning_System) -- How plans are constructed and how replanning works.
-- [Robot Control and Streams](Robot_Control_and_Streams) -- The IK, motion planning, and actuation functions called during execution.
-- [Scene Environment](Scene_Environment) -- The PyBullet environment that execution operates within.
-- [PDDL Domain Reference](PDDL_Domain_Reference) -- The PDDL actions that map to these execution handlers.
-- [Evaluation Framework](Evaluation_Framework) -- How `timing_summary.json` is aggregated across runs.
-- [Design Decisions](Design_Decisions) -- Why actions contain hidden sub-actions; friction-based grasping (#P1).
+- [Planning System](Planning_System): How plans are constructed and how replanning works.
+- [Robot Control and Streams](Robot_Control_and_Streams): The IK, motion planning, and actuation functions called during execution.
+- [Scene Environment](Scene_Environment): The PyBullet environment that execution operates within.
+- [PDDL Domain Reference](PDDL_Domain_Reference): The PDDL actions that map to these execution handlers.
+- [Core Data Structures](Core_Data_Structures): The `BeliefState` and `BoxelRegistry` types the handlers update.
+- [Evaluation Framework](Evaluation_Framework): How `timing_summary.json` is aggregated across runs.
+- [Design Decisions](Design_Decisions): Why actions contain hidden sub-actions; friction-based grasping.
 
 ---
 

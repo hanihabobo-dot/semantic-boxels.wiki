@@ -4,13 +4,19 @@
 
 ## Overview
 
-The planning system bridges the spatial representation (boxels) and the robot's physical actions. It uses PDDLStream -- a framework that integrates classical PDDL planning with lazy geometric stream evaluation -- to produce plans that combine symbolic reasoning (which shadow to sense, which occluder to move, what to stack) with geometric reasoning (where to grasp, how to move the arm). The system is implemented in `pddlstream_planner.py` and relies on `streams.py` for the geometric stream generators documented in [Robot Control and Streams](Robot_Control_and_Streams).
+The planning system bridges the spatial representation (boxels) and the robot's physical actions. It uses PDDLStream, a framework that integrates classical PDDL planning with lazy geometric stream evaluation, to produce plans that combine symbolic reasoning (which shadow to sense, which occluder to move, which object to observe, what to stack) with geometric reasoning (where to grasp, how to move the arm). The system is implemented in `pddlstream_planner.py` and relies on `streams.py` for the geometric stream generators documented in [Robot Control and Streams](Robot_Control_and_Streams).
+
+Three rules hold throughout:
+
+- **The init state is rebuilt on every call.** Whatever can be computed from the current registry and belief (visibility corridors, placement fitness, the pose commit rule, observation configurations) is computed before the search and handed to FastDownward as static facts. Streams exist only for values that need continuous sampling: grasps, IK solutions and trajectories.
+- **Sensing is optimistic.** The `sense` action assumes the target is found. When execution shows otherwise, the loop updates the belief and plans again (see [Design Decisions](Design_Decisions)).
+- **A plan is executed as returned.** Nothing edits the action sequence between the planner and the executor; the loop is plan, act, sense. The executor re-solves a move's trajectory only when the arm's actual configuration differs from the planned start by more than 0.01 rad (the norm of the joint difference); the TAMPURA bridge also re-solves every move made while holding (see [Planning in the TAMPURA bridge](#planning-in-the-tampura-bridge)).
 
 ---
 
 ## PDDLStreamPlanner
 
-**Module:** `pddlstream_planner.py` -- **Class:** `PDDLStreamPlanner`
+**Module:** `pddlstream_planner.py`. **Class:** `PDDLStreamPlanner`.
 
 ### Constructor
 
@@ -24,29 +30,33 @@ PDDLStreamPlanner(
     support_body_ids=None,
     camera_pos=None,
     tray_name=None,
+    domain_file=None,
 )
 ```
 
 | Parameter | Explanation |
 |-----------|-------------|
 | `registry` | The `BoxelRegistry` world model from [Spatial Reasoning](Spatial_Reasoning). |
-| `robot_id` | PyBullet body ID of the Franka Panda. |
-| `shadow_occluder_map` | `Dict[shadow_id, List[blocker_id]]` -- every object blocking the camera's line of sight to each shadow (audit #78). |
+| `robot_id` | PyBullet body ID of the Franka Panda in the plan client. Required: `BoxelStreams` raises without it. |
+| `shadow_occluder_map` | `Dict[shadow_id, List[blocker_id]]`: every object blocking the camera's line of sight to each shadow. |
 | `physics_client` | PyBullet client ID used by the streams. |
 | `object_body_ids` | Maps object names / boxel IDs to PyBullet body IDs. Threaded to streams for collision exclusion. |
-| `support_body_ids` | `frozenset` of support-surface body IDs (table, ground) excluded from motion-plan collision checks. |
-| `camera_pos` | Camera position, used to compute placement-blocking `blocks_view_at` facts (audit #5). |
-| `tray_name` | If set, the tray entity is emitted into the init state as an `Obj` / `Boxel` / `is_tray` (audit #49). |
+| `support_body_ids` | `frozenset` of support-surface body IDs (table, ground) excluded from the collision checks of pick and place motions. |
+| `camera_pos` | Camera position, used to compute the placement-blocking `blocks_view_at` and `placement_hides` facts. |
+| `tray_name` | If set, the tray entity is emitted into the init state as an `Obj` / `Boxel` / `is_tray`. |
+| `domain_file` | Path of the PDDL domain to plan with. `None` reads `pddl/domain_pddlstream.pddl`; `main()` passes the generated M8 domain when M8 is on (see [Pose-Gated Picks and Observation](#pose-gated-picks-and-observation-m8-to-m10)). |
 
-The constructor reads `pddl/domain_pddlstream.pddl` and `pddl/stream.pddl`, builds a `BoxelStreams` instance, and exposes `home_config` -- a `RobotConfig` at the Panda's rest pose, used as the initial robot configuration.
+The constructor reads the domain text (`domain_file`, else `pddl/domain_pddlstream.pddl`) and `pddl/stream.pddl`, builds a `BoxelStreams` instance, and exposes `home_config`: a `RobotConfig` named `q_home` at the Panda's rest pose, used as the initial robot configuration. A task may give the home configuration other joints through `BoxelStreams.set_home_joints`; the symbol stays `q_home`.
+
+`main()` sets further attributes after construction: the flag-backed ones in the table under [Planning Call](#planning-call), `goal_config` (a declared goal configuration, see the robot and hand row below) and `m8_views` (the `ObserveViews` instance that computes the observation configurations, set only when M8 is on).
 
 ---
 
 ## Problem Construction
 
-The `create_problem()` method builds a PDDLStream problem tuple `(domain, constant_map, stream_map, init, goal)` from the current world state.
+The `create_problem()` method builds a PDDLStream problem, `PDDLProblem(domain_pddl, constant_map, stream_pddl, stream_map, init, goal)`, from the current world state. The constant map is empty.
 
-### `_build_init()` -- Building the Init State
+### `_build_init()`: Building the Init State
 
 The init state encodes everything the planner needs as ground atoms. `_build_init()` is rebuilt from scratch on every `plan()` call, so it always reflects the current registry and belief.
 
@@ -55,38 +65,95 @@ flowchart TD
     A["BoxelRegistry"] --> B["Type facts per boxel"]
     A --> C["KIF facts"]
     A --> D["Object position facts"]
+    A --> P["placement_hides facts"]
     E["shadow_occluder_map + camera"] --> F["blocks_view_at facts"]
     G["Robot / hand state"] --> H["Config, handempty/holding"]
     I["Stacking state"] --> J["clear, on_table, on facts"]
-    K["test_boxel_fits / can_hide"] --> L["boxel_fits facts"]
+    K["test_boxel_fits / can_hide / reach"] --> L["boxel_fits facts"]
+    R["pose_radius per object"] --> S["obj_pose_known facts"]
+    V["ObserveViews (M8)"] --> W["sense_view, look_config, view boxels, over-region folds"]
     B --> M["PDDL Init"]
     C --> M
     D --> M
+    P --> M
     F --> M
     H --> M
     J --> M
     L --> M
+    S --> M
+    W --> M
 ```
 
 The facts emitted, by category:
 
 | Category | Facts |
 |----------|-------|
-| **Type predicates** | `(Boxel b)` for every boxel; `(is_shadow b)`, `(is_object b)` + `(Obj b)`, or `(is_free_space b)` by type. |
-| **Know-If (KIF)** | `(obj_at_boxel_KIF target shadow)` for every shadow in `known_empty_shadows` ("known not here"); `(obj_at_boxel_KIF target b)` for object/free-space boxels; **no** KIF fact for unsensed shadows ("unknown"). |
-| **Object positions** | `(obj_at_boxel o o)` and `(obj_at_boxel_KIF o o)` for every registered object: its own OBJECT boxel, which `update_after_place` re-poses to the placed pose, is its location. Until 2026-09-19 a relocated occluder was located at the free cell it had been placed in (`belief.occluders_moved`), a boxel `update_after_place` had already removed from the registry; FastDownward grounded a pick from it, `compute_kin` found no such boxel and returned silently, and PDDLStream spun its sampling budget on the dead binding, doubling each iteration (the F7 "binding death", 15 -> 45 -> 140 s of search on seed 13 plan 4). The moved record is a belief annotation only now, and `compute_kin` prints `[F7]` if a fact ever names a boxel the registry does not hold. |
-| **Visibility geometry** | `(blocks_view_at occluder occluder shadow)` from `shadow_occluder_map`, keyed to the occluder's own boxel like `obj_at_boxel` (the derived `blocks_view` needs the two keys to agree; the 2026-08-20 destination keying was itself repairing a mismatch between them, and both are the object's own boxel since the F7 fix; the map comes from the census over the registry, so a listed blocker blocks from wherever it now stands). Plus placement-blocking `(blocks_view_at obj free_boxel shadow)` facts (audit #5): since 2026-08-21 these use the **shared sense grid** (`perception.sense_ray_slices` endpoints + the 5 % per-slice `SENSE_MARGINAL_BLOCKED_FRACTION`) -- a free boxel blocks a shadow iff on some slice it would intercept more than the marginal fraction of that slice's rays, exactly the census's listing criterion. The previous 5x5 mid-height grid missed low blockers: a ~13 cm block placed at a free boxel passed under the mid-height rays but clipped the dense low slice, so the planner placed occluders into corridors the census then flagged blocked (forcing F7 re-pick no-plans). Since 2026-08-22 (#P1 F11) the cell-AABB pair criterion is complemented by **per-object egregious volume triples**: for cells the pair test does not flag, each object-extent class (mm-quantized; tray excluded as unpickable) is tested as a virtual box with the object's estimated extents centred on the cell, bottom on the cell floor -- the volume the census will actually see after a place. These extra triples use the looser `PLACEMENT_EGREGIOUS_BLOCKED_FRACTION` (0.15, i.e. "would blind more than one full row of a 7x7 coarse slice") rather than the census margin: an earlier honest-margin version (335ddc1, reverted) over-constrained the fact set under the shallow camera and doubled planning time. Placements in the marginal band (5-15 %) stay allowed prospectively; if the census later lists them the ordinary replan handles it. Non-empty triple sets are logged as `[F11-diag]`. |
+| **Type predicates** | `(Boxel b)` for every boxel; `(is_shadow b)`, `(is_object b)` + `(Obj b)`, or `(is_free_space b)` by type; `(on_surface b)` for a free-space cell that rests on a support surface; `(Obj t)` for every name in `target_objects`. |
+| **Know-If (KIF)** | `(obj_at_boxel_KIF target shadow)` for every shadow of the registry that is also in `known_empty_shadows` ("known not here"; a fragment sensed empty leaves the registry, a fragment parked as unresolved stays). `(obj_at_boxel_KIF target b)` for object and free-space boxels: the pipeline passes no `observed_clear_regions`, because the fixed camera sees the whole table, so all of them count as observed. `(obj_at_boxel_KIF o s)` for every registered object `o` and every shadow fragment `s`: an object with a boxel of its own is known not to be in a fragment. **No** KIF fact for a target without a boxel and an unsensed shadow ("unknown"). |
+| **Object positions** | `(obj_at_boxel o o)` and `(obj_at_boxel_KIF o o)` for every registered object except the held one: its own OBJECT boxel, which `update_after_place` re-poses to the placed pose, is its location. The held object gets no location fact: `(holding o)` is its state, and its boxel is the stale pick-time box. `BeliefState.occluders_moved` is a belief annotation; no fact is built from it. If a fact ever names a boxel the registry does not hold, `compute_kin` reports it (see Diagnostics) and yields nothing. |
+| **Pose commit (M8)** | `(obj_pose_known o)` for every registered, unheld object whose `pose_radius` is within its commit margin, and for each visible target under the same gate. With M8 off only visible targets get the fact, ungated. See [Pose-Gated Picks and Observation](#pose-gated-picks-and-observation-m8-to-m10). |
+| **Visibility geometry** | `(blocks_view_at occluder occluder shadow)` from `shadow_occluder_map`, keyed to the occluder's own boxel exactly like `obj_at_boxel` (the derived `blocks_view` needs the two keys to agree). The map comes from the blocker census over the registry (`compute_shadow_blockers`, one render of the fixed camera), refreshed after every place and whenever the integrity monitor or a new registration changes the registry, so a listed blocker blocks from wherever it stands. Without a map, each shadow is blocked by the object that casts it. |
+| **Placement-blocking geometry** | `(blocks_view_at obj free_boxel shadow)` facts stop the planner from placing an occluder into a corridor the robot has cleared. They use the **shared sense grid** (`perception.sense_ray_slices` endpoints and the 5 % per-slice `SENSE_MARGINAL_BLOCKED_FRACTION`): a free boxel blocks a shadow iff on some slice it would intercept more than the marginal fraction of that slice's rays, exactly the census's listing criterion. For cells the pair test does not flag, **per-object egregious volume triples** add the volume the census will actually see after a place: each object-extent class (mm-quantized; the tray is excluded as unpickable) is tested as a virtual box with the object's estimated extents centred on the cell, bottom on the cell floor. The triples use the looser `PLACEMENT_EGREGIOUS_BLOCKED_FRACTION` (0.15, "would blind more than one full row of a 7 x 7 coarse slice") because testing at the census margin itself counted so much of the table as corridor-blocking under the shallow camera that planning time doubled. Placements in the marginal band (5 to 15 %) stay allowed; if the census later lists them, the ordinary replan handles it. With `--corridor-test object` the cell test is skipped and only the virtual boxes are tested. Non-empty triple sets are logged (see Diagnostics). |
 | **Tray** | `(Obj tray)`, `(Boxel tray)`, `(is_tray tray)` when `tray_name` is set. |
-| **Visible targets** | `(obj_at_boxel t b)`, `(obj_at_boxel_KIF t b)`, `(obj_pose_known t)` for already-visible targets. |
-| **Placement fitness** | `(boxel_fits o b)` for each `(object, free-space)` pair satisfying `test_boxel_fits()` whose place target (cell centre + the lowest admissible grasp offset, the same target `compute_kin` tests) lies inside the measured reach envelope (`streams.ee_reachable`, #P3(c) 2026-09-19: a sphere of radius 0.815 m centred at world z 0.066 m (1.6 cm above the Panda's base frame), from `tools/_probe_reach_envelope.py`, plus the flat 0.80 m limit; the flat limit alone admitted cells 0.69 m out at approach height that IK failed by 36 mm at every attempt). For `(object, shadow)` pairs the fact is the sense hideability fact: with `--sense-gate off` (default) it is emitted for every pair, with `strict` only where `test_target_can_hide_in_shadow()` passes (F6: candidates every 1 cm, the class lower bound `NOMINAL_HIDDEN_EXTENTS_MIN` 3 cm for "could any sought-class instance hide here"; the old 3 x 3 grid with the 4 cm upper bound rejected the fragment the target sat in on 20 of 78 hidden targets, the dense lower-bound test on 1). |
-| **Placement hides (F31)** | `(placement_hides o b)` for each (movable object, free cell) whose virtual box at the cell (footprint centred, bottom on the cell floor, the object's estimated extents) would intercept at least half the camera rays to a 3 x 3 x 3 lattice over another registered object's box (`_compute_placement_hides`; the tray is neither the placed nor the hidden body). `place` requires its absence, `place_hiding` (cost 3) its presence; the per-object count is logged as `[F31-diag]`. |
-| **Marginal blockage (F12)** | `(marginally_blocked shadow)` for a blocked fragment whose worst census slice is at most half blocked (`BoxelData.blocked_fraction`, kept by `compute_shadow_blockers`). Diagnostic only; see PAPER_AUDIT F12 / F32. |
-| **Robot / hand** | `(Config q)`, `(at_config q)`; `(handempty)` or `(holding o)` when an object is carried across replans (audit #58). |
-| **Stacking** | `(clear o)` for objects with nothing on top, `(on_table o)` for non-stacked objects, `(on a b)` for known stack relations. |
+| **Visible targets** | `(obj_at_boxel t b)` and `(obj_at_boxel_KIF t b)` for already-visible targets, plus `(obj_pose_known t)` as described in the pose commit row. |
+| **Placement fitness** | `(boxel_fits o b)` for each `(object, free-space)` pair satisfying `test_boxel_fits()` whose place target (cell centre plus the lowest admissible grasp offset, the same target `compute_kin` tests) lies inside the reach envelope (`streams.ee_reachable`: a sphere of radius 0.815 m centred at world z 0.066 m, 1.6 cm above the Panda's base frame, and a flat horizontal limit of 0.80 m from the base; the flat limit alone admits cells at approach height that IK cannot reach, and another robot mounting declares its own envelope through `set_reach`). An object without a boxel yet, the hidden target, is sized by the class prior `NOMINAL_HIDDEN_EXTENTS` (a 4 cm cube): the planner knows the class of object it seeks, not the instance's size. For `(object, shadow)` pairs the fact is the sense hideability fact: with `--sense-gate off` (default) it is emitted for every pair; with `strict` only where `test_target_can_hide_in_shadow()` passes, which tries resting positions every 1 cm inside the fragment and requires all eight corners of the object's box to be hidden from the camera while it rests on the table. A target without a boxel is sized by the class lower bound `NOMINAL_HIDDEN_EXTENTS_MIN` (3 cm) for this question, "could any sought-class instance hide here". |
+| **Placement hides** | `(placement_hides o b)` for each (registered object, free cell) whose virtual box at the cell (footprint centred, bottom on the cell floor, the object's estimated extents) would intercept at least half the camera rays to a 3 x 3 x 3 lattice over another registered object's box (`_compute_placement_hides`). The tray is neither the placed nor the hidden body; the held object is not a body the camera can lose (its position is stale) but its extents still decide where it may be placed. `place` requires the fact's absence, `place_hiding` (cost 2) its presence. The per-object count is logged (see Diagnostics). |
+| **Marginal blockage** | `(marginally_blocked shadow)` for a blocked fragment whose worst census slice is at most half blocked (the `blocked_fraction` that `compute_shadow_blockers` records on the fragment). Diagnostic only: no action consumes it. |
+| **Robot / hand** | `(Config q)`, `(at_config q)`; `(handempty)`, or `(holding o)` when an object is carried across replans. With a declared goal configuration (`goal_config`, set for the TAMPURA bridge's tasks) also `(Config q_home)`, `(Boxel home)` and `(config_for_boxel q_home home)`, so a move can reach home from any configuration; `home` is a pseudo-boxel, not a registry boxel. |
+| **Observation configurations (M8)** | `(sense_view q region)`, `(look_config q o)`, each configuration as `(Config q)` with a view pseudo-boxel `(Boxel view__q)`, `(is_view view__q)`, `(config_for_boxel q view__q)`, and the over-region folds. See the M8 section below. |
+| **Stacking** | `(clear o)` for every object with nothing on top (pick requires it), `(on_table o)` for every object that is neither stacked nor held, `(on a b)` for known stack relations when `stackable_objects` is supplied (stack goals only). |
 
 The init list is shuffled before returning to avoid ordering bias in the search.
 
-> **Placement fitness is static.** `(boxel_fits ?o ?b)` is **not** a PDDLStream test stream. An earlier test-stream version was abandoned because adaptive search re-evaluated it combinatorially. Facts are precomputed in `_build_init()` from the current registry snapshot -- valid only for one `plan()` call, which is why `_build_init()` is fully rebuilt every replan. See the *BOXEL_FITS / STATIC INIT FACTS* policy in `CODEBASE_AUDIT.txt`.
+> **Placement fitness is static.** `(boxel_fits ?o ?b)` is **not** a PDDLStream test stream: adaptive search re-evaluates a test stream across skeletons and refinements, and that dominated runtime. Facts are precomputed in `_build_init()` from the current registry snapshot, valid only for one `plan()` call, which is why `_build_init()` is fully rebuilt every replan. See the *BOXEL_FITS / STATIC INIT FACTS* policy in `archive/CODEBASE_AUDIT_FINAL.txt`.
+
+---
+
+## Pose-Gated Picks and Observation (M8 to M10)
+
+Three model tweaks make the planner reason about how well an object's pose is known, not only where the object is. Each sits behind a switch that `main()` sets once per run (`pose_belief.SWITCHES`). All the command-line switches below default to `on`; `off` runs the pipeline without the effect described.
+
+| Switch | Flag | Effect |
+|--------|------|--------|
+| M8 | `--m8` | `pick` requires `(obj_pose_known ?o)`; `sense` takes a sensing configuration; a wrist-camera `observe` action establishes the fact. Loads the generated domain `pddl/domain_pddlstream_m8.pddl`. |
+| M9 | `--m9` | For an object with a valid fit, the grasp yaws and the commit margin follow the fitted top-face rectangle (yaw and fused extents), each pinch span being the wider of the fitted rectangle and the registry box along the pads; other objects keep the registry-box candidates. |
+| M10 | `--m10` | A failed pick marks every body its pads touched as pose unknown, and a touched target is not retried inside the action, so the next plan has to observe before it picks. |
+| Aperture rule | `--pick-aperture-from-pose` | Execution side: the pads open to the pinch half-width plus `pose_radius` plus 8 mm, capped at the finger limit. |
+| Over-region fold | `--sense-over-region` | With M8 on, sense from the target's pick configuration over the region when the arm there keeps out of the camera's view (below). |
+| M8 init cache | `--m8-init-cache` | With M8 on, a look configuration's wrist render and a fixed sense configuration's eye render are reused between two inits while no body of the plan twin has moved. `off` renders everything again at every init. |
+| Observe continuation | `--continue-after-observe` | With M8 on, an observe that confirms the observed object's pose lets the plan go on to its pick. `off` ends the plan after every observe. |
+
+The pick's grip squeeze (`--grip-squeeze-mm`, default 0.5) is an execution setting and does not enter planning.
+
+### Pose belief and the commit rule
+
+Each OBJECT boxel carries `pose_radius`, the uncertainty of its centre in the table plane in metres (`inf` means unknown), plus a fitted `yaw`, fused `body_extents` and `rect_center` for M9. A complete detection (at least 6 pixels, the box's 3 x 3 x 3 lattice in view, no lattice point hidden by the robot or by another registered body) sets the radius to one pixel of detection noise along the grasp axes, plus the camera's calibrated yaw noise times the larger half-extent, plus a completion term; a partial detection leaves it, except at an object's first registration, where a finite, larger radius is set. A placement that the post-place render does not show sets it to a declared tolerance (3.6 mm), the commanded pose. An inferred or disturbed pose, a drop, a failed pick that touched the body (M10) and a grip lost after the lift set it to `inf`.
+
+The planner commits to a pick only when `pose_radius` is within the commit margin: the smallest pose error a top-down pinch tolerates, over the grasp families the sampler would offer for the believed extents. Per family the margin is the smaller of `gripper_half_open - pinch_half - 2 mm` and half the perpendicular half-extent. The margin comes from the belief (the registry box, or the fitted rectangle under M9), never from the simulator, and an object whose every family is wider than the pinch limit has no margin and is never known.
+
+`_build_init` emits `(obj_pose_known o)` for every registered, unheld object that passes the rule. Actions then move the fact: `pick` requires it; `observe` establishes it; `sense`, `place`, `place_hiding` and `stack` assert it optimistically (a found target, a commanded pose). At execution the pick checks the rule against the belief again; if the radius has left the margin, the plan is dropped and the next call observes first.
+
+### Observation configurations
+
+`observe_views.ObserveViews` computes the observation configurations at every `_build_init`, in the plan client (the DIRECT-mode twin of the world, posed from the belief), and the results enter the problem as static facts, like `boxel_fits`: FastDownward sees the finished set at once, so no stream binding can stand by (see the solve parameters). Each candidate is judged by the executor's own render test: the twin's arm is posed with `resetJointState` and one `getCameraImage` is taken in the plan client. With `--m8-init-cache` on, a look configuration's wrist render and a fixed sense configuration's eye render (`q_home` and the retracted arc) are reused while every body of the twin stands where it stood at the previous init (positions to 0.1 mm); a body that moved empties the cache, and the render at the current configuration is never cached.
+
+- **Sense configurations.** For each unsensed shadow fragment, in a fixed order: the current configuration, `q_home`, then three retracted top-down configurations on a 30 cm arc around the robot base. A candidate passes when the robot hides at most the 5 % marginal fraction of every sense slice of the fragment in the twin's render of the fixed camera. The current configuration and `q_home` (when it differs) are tested for every fragment, the retracted ones only for fragments those did not serve. Each pass is a fact `(sense_view q region)`. A fragment with no passing candidate falls back to the current configuration, so its sense can still be planned. `sense` takes the configuration as its third parameter, with `(at_config ?q)` and `(sense_view ?q ?region)` as preconditions; the executor reads only the first two parameters.
+- **Look configurations.** For each registered, unheld, graspable object whose pose is not known: the wrist camera straight down over the believed centre, 20 cm and 30 cm above the box top, at wrist yaws 0 and 90 degrees. A candidate passes when the hand has a collision-free IK solution, the whole believed box lies inside the wrist image with an 8 pixel margin, and no lattice point is hidden by another body or by the robot's own fingers. Each pass is a fact `(look_config q object)`. An `observe` costs a `move` to the look configuration and the action itself (cost 1).
+- **View pseudo-boxels.** Each configuration is declared `(Config q)` and gets a pseudo-boxel `view__<configuration name>` so that a `move` can reach it, like `home`. View boxels are not registry boxels; `_build_init` raises if a registry boxel carries the `view__` prefix, and `compute_kin_solution` yields nothing for them.
+- **Over-region folds** (`--sense-over-region`). For each target and each fragment it may be sensed in (the `boxel_fits` pairs), the planner takes the first grasp `sample_grasp` yields and the first configuration `compute_kin_solution` yields over that fragment. If the twin's render shows the arm there hiding at most the marginal fraction of the fragment's slices, the facts `(Grasp g)`, `(valid_grasp t g)`, `(Config q)`, `(kin_solution t r g q)`, `(config_for_boxel q r)` and `(sense_view q r)` are asserted, and a plan can move there, sense and pick without moving again. A fragment the arm would block from there gets nothing, and the plan senses from a view configuration instead. These are static facts, not a test stream, because a stream lets the search try every IK branch over a blocked fragment at the cost of a search round each.
+
+The `observe` action is executed by one wrist render at the look configuration. It re-poses every registered object the render shows completely, registers nothing new and touches no shadow or free boxel. An observe that confirms the observed object (`observe_ok`: seen completely, `pose_radius` within the margin) lets the plan go on to its pick, which aims at the re-posed estimate (`--continue-after-observe`, on by default); every other outcome ends the plan, and the next call plans from the re-posed belief. An observe that does not confirm the object removes that look configuration and counts a strike. After three strikes, or when every look configuration of an object has been removed, the object is parked: it gets no more look facts, so no observe is planned for it. A re-registration of the object, or a re-pose by more than 1 mm, clears its strikes, its removed look configurations and its parking. A wrist render that does not show the object at all, with its believed region rendering empty, sends the object down the lost path as after a sense, without a strike.
+
+### The generated domain
+
+With M8 off, the planner reads `pddl/domain_pddlstream.pddl` unchanged. With M8 on it reads `pddl/domain_pddlstream_m8.pddl`, which `m8_domain.generate()` derives from the live domain by applying a fixed list of edits, each at an anchor that must occur once; `tools/gen_bridge_domain.py` writes the file (`--check` reports whether it is current), and `main()` refuses a run whose generated file is missing or stale, or whose live or generated domain does not match the M8 switch. The delta:
+
+- predicates `(is_view ?b)`, `(sense_view ?q ?region)` and `(look_config ?q ?o)`;
+- `sense` gains `?q` as its last parameter, with `(at_config ?q)` and `(sense_view ?q ?region)` as preconditions;
+- `pick` requires `(obj_pose_known ?o)`; `place`, `place_hiding` and `stack` add it as an effect;
+- the new action `observe(?o ?q)` with preconditions `(Obj ?o)`, `(Config ?q)`, `(handempty)`, `(at_config ?q)`, `(look_config ?q ?o)` and `(obj_at_boxel ?o ?o)`, effect `(obj_pose_known ?o)`, cost 1.
+
+The stream file `pddl/stream.pddl` has no delta. The ledger's `domain` row records the domain and stream file names with their SHA-256 and the switches of the run. The full action definitions are in [PDDL Domain Reference](PDDL_Domain_Reference).
 
 ---
 
@@ -96,12 +163,12 @@ The init list is shuffled before returning to avoid ordering bias in the search.
 
 | PDDL Stream | Python Generator | Explanation |
 |-------------|-----------------|-------------|
-| `sample-grasp` | `BoxelStreams.sample_grasp` | Yields `Grasp` objects for an object. |
-| `plan-motion` | `BoxelStreams.plan_motion` | Yields `Trajectory` objects (collision-free paths). |
-| `compute-kin` | `BoxelStreams.compute_kin_solution` | Yields `RobotConfig` IK solutions for pick/place at a boxel. |
+| `sample-grasp` | `BoxelStreams.sample_grasp` | Yields `Grasp` objects: top-down grasps over the object's estimated box, one per feasible wrist yaw and approach offset (10 cm and 6 cm above the box centre; an offset that does not clear a registered box's half-height by 1 cm is skipped). A pinch wider than 7.6 cm is not offered. With M9 on and a valid fitted yaw, the yaws follow the fitted rectangle and each span is the wider of the fitted rectangle and the registry box along the pads. Yields nothing for an object marked ungraspable after repeated pick failures. |
+| `plan-motion` | `BoxelStreams.plan_motion` | Yields `Trajectory` objects (collision-free paths from RRT-Connect with shortcut smoothing). |
+| `compute-kin` | `BoxelStreams.compute_kin_solution` | Yields `RobotConfig` IK solutions for pick/place at a boxel. Certifies an approach configuration only when the contact pose below it also has an IK solution, and yields nothing outside the reach envelope or for the `home` and view pseudo-boxels. |
 | `compute-stack-kin` | `BoxelStreams.compute_stack_kin_solution` | Yields `RobotConfig` IK solutions for stacking one object on another. |
 
-There is no stream for `boxel_fits`. PDDLStream calls these generators lazily during search; if a stream yields nothing (IK failure, no collision-free path), the search retries with alternative bindings or reports failure. See [Robot Control and Streams](Robot_Control_and_Streams) for the generator implementations.
+There is no stream for `boxel_fits`, and none for the observation configurations. PDDLStream calls these generators lazily during search; if a stream yields nothing (IK failure, no collision-free path), the search retries with alternative bindings or reports failure. See [Robot Control and Streams](Robot_Control_and_Streams) for the generator implementations.
 
 ---
 
@@ -122,89 +189,192 @@ planner.plan(
     stackable_objects=None,
     unit_costs=False,
     held_obj=None,
+    planner='ff-astar2',
 )
 ```
 
 | Parameter | Explanation |
 |-----------|-------------|
-| `target_objects` | Objects the planner may reason about (targets, occluders, tray). |
-| `goal` | The goal AST -- e.g. `('holding', t)`, or an `('and', ...)` of `('on', a, b)` clauses for stacking. |
+| `target_objects` | The goal objects the planner names: the sought target for a holding goal, the cubes of the tower for stack goals. Registered objects enter through their OBJECT boxels and the tray through `tray_name`. |
+| `goal` | The goal AST: `('holding', t)`, an `('and', ...)` of `('on', a, b)` clauses for stacking (a tower on the table adds `('on_table', base)`), `('handempty',)` for a disposal plan. With a declared goal configuration the mission goal gains an `('at_config', q_home)` conjunct. |
 | `current_config` | The robot's actual joint configuration at plan time. |
-| `known_empty_shadows` | Shadow IDs confirmed empty by previous sensing. |
-| `moved_occluders` | Maps relocated occluder IDs to destination boxel IDs. |
+| `known_empty_shadows` | Fragments the planner must not offer again: those confirmed empty by sensing and those parked as unresolved. |
+| `moved_occluders` | Accepted for the belief annotation `BeliefState.occluders_moved`; no init fact is built from it. |
 | `max_time` | Per-call PDDLStream time budget. The pipeline passes the `--max-plan-time` value (default `1800` s); the method's own default is `30.0` s. |
-| `unit_costs` | When `True`, overrides domain action costs (`stack=2`, others `1`) with uniform cost `1`. |
-| `planner` | FastDownward search configuration (a PDDLStream `SEARCH_OPTIONS` name) used for every action-plan search inside the adaptive algorithm; CLI `--planner`. Default `ff-astar2`, PDDLStream's own: eager weighted A* with the FF heuristic doubled (`f = g + 2h`) and preferred operators. The domain's action costs (`total-cost`, stack 2, others 1) are in the search, but the doubled heuristic can outweigh them: the GUI run 22-12-06 opened with a 10-action plan that placed the same object twice while a 7-action plan existed (audit F30, 2026-09-18). `ff-astar1` (`f = g + h`) removes such detours but expanded far more nodes in the searches that end without a plan (seed 13: 12 to 103 s; seed 999: a 900 s cap instead of 4 to 15 s), so it stays opt-in, and the plan is executed exactly as returned: nothing edits a plan between the planner and the executor (a post-planning rewrite that dropped such detours was tried and withdrawn the same day on the user's directive; the loop is plan-act-sense and only that). No configuration is cost-optimal: FF is inadmissible and `success_cost` stays infinite, so the first plan under the bound is returned; `dijkstra` is optimal and blind. |
-| `held_obj` | If set, the planner starts from `(holding held_obj)` instead of `(handempty)` (audit #58). |
+| `verbose` | Prints the call's header and PDDLStream's solution listing, and is passed on to PDDLStream's `solve()`, where it makes the solver print the result of each stream application; the pipeline sets it for `--log-level verbose`. |
+| `observed_clear_regions`, `visible_target_locations`, `on_relations`, `stackable_objects` | Observation and stacking state threaded into `_build_init()`. `observed_clear_regions=None` treats every object and free-space boxel as observed; `visible_target_locations` maps each target seen in the first observation to its boxel; `(on ...)` facts are emitted only when `stackable_objects` is supplied. |
+| `unit_costs` | When `True`, overrides the domain action costs (`place_hiding` 2, `stack` 3, all others 1) with uniform cost `1`. That also removes the placement-hides penalty and the preference for placing over stacking. CLI `--unit-costs`. |
+| `held_obj` | If set, the planner starts from `(holding held_obj)` instead of `(handempty)`. |
+| `planner` | FastDownward search configuration (a PDDLStream `SEARCH_OPTIONS` name) used for every action-plan search inside the adaptive algorithm; CLI `--planner`, default `ff-astar2`. |
 
-The planner attribute `sense_gate` (`'off'` or `'strict'`, set by the pipeline from `--sense-gate`, default `off`) decides what the sense hideability fact means; see the `_build_init()` table above and PAPER_AUDIT F6.
-| `on_relations`, `stackable_objects`, `visible_target_locations`, `observed_clear_regions` | Stacking and observation state threaded into `_build_init()`. |
+### Search configuration
 
-The method calls `create_problem()`, optionally exports a debug PDDL file, then invokes PDDLStream's `solve()` with `algorithm='adaptive'` (which iteratively raises the stream-evaluation budget) and `search_sample_ratio=0.25` (`SEARCH_SAMPLE_RATIO`; pddlstream's default is 1). The ratio sets how much sampling time each adaptive iteration gets relative to its search time, and pddlstream busy-waits that whole budget on STANDBY bindings, so a skeleton that can never bind (an ungraspable box in the only corridor, a stack the observation has just rejected) doubled the wall clock every iteration until the plan cap (F7 remedy 3, 2026-09-19: a tray-stack smoke spent a 900 s cap in one such plan). A quarter of the default still gives every binding its one call per iteration and cuts the spin fourfold; the same seed then reached its honest no-plan in 2 s. The solution is converted into a list of action tuples `(action_name, (arg1, arg2, ...))`, or `None` on failure.
+The default `ff-astar2` is PDDLStream's own: eager weighted A* with the FF heuristic doubled (`f = g + 2h`) and preferred operators. The domain's action costs (`total-cost`) are in the search, but the doubled heuristic can outweigh them, so the first plan returned is not always the cheapest: it can, for example, place the same object twice while a shorter plan exists. `ff-astar1` (`f = g + h`) removes such detours but expands far more nodes in the searches that end without a plan (seed 13: 12 s at weight 2, 103 s at weight 1; seed 999: 4 to 15 s at weight 2, a 900 s cap at weight 1), so it is opt-in. No FF-based configuration is cost-optimal, since FF is inadmissible, and `success_cost` stays infinite, so every call returns the first plan under the bound; `dijkstra` is cost-optimal, blind and slow.
 
-**Binding-death disclosure** (#P1 F7, 2026-08-22): `solve()` runs through a stdout tee (`_StdoutTee`) because pddlstream *prints* its per-round skeleton lines and the final `Summary: {... skeletons: N, sample_time: S ...}` but returns only `(plan, cost, certificate)` -- and patching the sibling `../pddlstream_lib` checkout would be an untracked library divergence. On a no-plan where the summary reports `skeletons > 0`, `plan()` prints `[F7-diag]` (skeleton count, `sample_time`, the last skeleton line) and stashes `last_no_plan_binding_death`; the replan loop then classifies the episode as `exit_reason="no_plan_binding_death"` instead of the generic `planner_failed` (a goal-critical pick giveup still takes precedence), and the audit-#58 disposal path discloses it too. This is the "silent re-pick stream-binding no-plan" class -- FastDownward finds action skeletons (typically containing a re-pick of an already-relocated occluder) but the skeleton queue never invokes the re-pick kin streams and idles at `sample_time` near zero. Root cause (2026-09-19, see the Object positions row above): the re-pick was grounded from a location fact that named a boxel the registry no longer held, so the kin stream could never bind, and pddlstream's sampling loop spun its whole budget on the dead binding. Since the fix a `no_plan_binding_death` exit means what it says: a skeleton existed and a stream could not deliver values for a geometric reason the log names (`sample_grasp` on a box wider than the pinch limit, a cell outside the reach sphere, a corridor test that fails), and the F32 crowded-table dead ends in `PAPER_AUDIT.txt` are its remaining honest instances.
+| `--planner` | FastDownward configuration |
+|-------------|----------------------------|
+| `ff-astar2` (default) | Eager weighted A*, FF heuristic with weight 2, preferred operators. |
+| `ff-astar1` | The same with weight 1. |
+| `ff-astar` | Plain A* with FF, no preferred operators. |
+| `ff-wastar1`, `ff-wastar2` | Lazy weighted A* with FF and preferred operators. |
+| `dijkstra` | A* with the blind heuristic: cost-optimal. |
+
+### Solve parameters
+
+`plan()` calls `create_problem()`, prints the diagnostics listed below, and then invokes PDDLStream's `solve()`:
+
+| Argument | Value |
+|----------|-------|
+| `algorithm` | `'adaptive'`: raises the stream complexity level until a plan exists, interleaving FastDownward searches with stream sampling. |
+| `max_time`, `unit_costs`, `planner`, `verbose` | The parameters of the same names. |
+| `search_sample_ratio` | `0.25` (`SEARCH_SAMPLE_RATIO`; `--search-sample-ratio` overrides it; PDDLStream's default is `1`). |
+| `effort_weight` | `1` (`--search-effort-weight`; `off` is PDDLStream's own default, no weighting). A number weighs a stream result's effort against action cost in the optimistic search, so the search prefers results already refined to a fresh unrefined alternative. |
+| `initial_complexity` | `3` (`--search-initial-complexity`; `0` is PDDLStream's own default). The stream complexity level the adaptive loop starts at: a pick needs a grasp, a kinematic solution and a motion, three stream levels, so the levels 0 to 2 find no plan. |
+
+`search_options_from` builds the last two arguments from the flags, and `main()` hands them to the planner's `search_options` attribute.
+
+The sample ratio sets how much sampling time each adaptive iteration gets relative to its search time. PDDLStream busy-waits that whole budget on bindings that stand by, so a skeleton that can never bind (an ungraspable box in the only corridor, say) doubles the wall clock every iteration until the plan cap. A quarter of the default still gives every binding its one call per iteration and cuts the spin fourfold. The solution is converted into a list of action tuples `(action_name, arg1, arg2, ...)`, or `None` on failure.
+
+### Planner attributes and flags
+
+| Flag | Default | Effect |
+|------|---------|--------|
+| `--max-plan-time` | `1800` | Per-call `max_time` in seconds (the bridge's default is 900). |
+| `--planner` | `ff-astar2` | FastDownward search configuration. |
+| `--unit-costs` | off | Every action costs 1. |
+| `--sense-gate` | `off` | What the sense hideability fact means: `off` emits it for every (object, fragment) pair, `strict` only where a target-class box can rest fully occluded. Planner attribute `sense_gate`. |
+| `--corridor-test` | `cell+object` | How placement-blocking facts are tested: the cell's AABB at the census margin plus per-object virtual boxes, or `object` for the virtual boxes alone (the volume the census will see after the place; a coarse merged cell does not block a corridor that a placement at its centre would leave clear). Attribute `corridor_test`. |
+| `--search-sample-ratio` | unset (the planner's `0.25`) | Sampling-to-search budget ratio of the adaptive solve. Attribute `search_sample_ratio`. |
+| `--m8`, `--m9`, `--m10`, `--pick-aperture-from-pose` | `on` | The model tweaks above. |
+| `--sense-over-region` | `on` | Offer the over-region folds; needs M8. Attribute `sense_over_region`. |
+| `--m8-init-cache` | `on` | Reuse M8's look and fixed sense renders between inits while no twin body moved. Attribute `cache_enabled` of the `ObserveViews` instance. |
+| `--continue-after-observe` | `on` | Let the plan go on after an observe that confirmed the pose. Read by the dispatcher in `main()`. |
+| `--search-effort-weight` | `1` | The solve's `effort_weight`: a number, or `off`. Attribute `search_options`. |
+| `--search-initial-complexity` | `3` | The solve's `initial_complexity`; `0` is PDDLStream's own. Attribute `search_options`. |
+
+### Diagnostics
+
+Every call prints these lines. They land in the run log and in `console_debug.log`, as do PDDLStream's own iteration and summary dumps; with the default `--log-level smart` the terminal shows the curated console instead of the raw stream.
+
+| Line | Meaning |
+|------|---------|
+| `[M8] init:` | With M8 on: the `sense_view` and `look_config` fact counts, the objects whose pose is unknown, the view boxels, the fragments on the current-configuration fallback, the twin renders and their time (with the looks and renders served from the cache), the over-region folds passed out of those offered, and the total time. |
+| `[#76-diag]` | Init fact totals by predicate, the goal, `held_obj` and `max_time`, `boxel_fits` per object, the shadows and how many are view-clear, the sense options per object (view-clear and fits and not known), `obj_at_boxel` per object, and the closing `outcome`, `elapsed`, `plan_len`, `cost` line. |
+| `[F11-diag]` | The per-object placement-blocking triples, when there are any. |
+| `[F31-diag]` | The count of withheld placements per object, when there are any. |
+| `[F7-diag]` | A no-plan although action skeletons were found: the skeleton count, the sample time and the last skeleton. |
+| `[F7]` | From `compute_kin`: a fact named a boxel the registry does not hold, so the init facts are inconsistent. |
+
+The `elapsed` value times the solver only; the loop's `[timing] planner.plan()` line also covers problem construction, which with M8 includes the twin renders.
+
+### Binding-death disclosure
+
+`solve()` runs through a stdout tee (`_StdoutTee`), because PDDLStream prints its per-round skeleton lines and the final `Summary: {... skeletons: N, sample_time: S ...}` but returns only `(plan, cost, certificate)`, and patching the sibling `../pddlstream_lib` checkout would leave an untracked library divergence. On a no-plan where the summary reports `skeletons > 0`, `plan()` prints `[F7-diag]` and stashes `last_no_plan_binding_death`. The replanning loop then classifies the episode as `exit_reason="no_plan_binding_death"` instead of the generic `planner_failed` (a goal-critical pick giveup takes precedence), and the disposal path discloses it too. The class is the silent stream-binding no-plan: FastDownward finds action skeletons, but the skeleton queue never gets values from a stream, and `sample_time` stays near zero. The exit means what it says: a skeleton existed and a stream could not deliver values for a geometric reason the log names (`sample_grasp` on a box wider than the pinch limit, a cell outside the reach envelope, a corridor test that fails).
 
 ### Planning Output
 
-A successful plan is a sequence of actions, for example:
+A successful plan is a sequence of actions. This one is the first plan PDDLStream printed for a find_dice episode with M8 on, in which the die hides behind one of four cups and the plan optimistically senses the fragment behind cup `b_cups_ud`:
 
 ```
-1. move(q_home, q_kin_red_object_1, obj_000, traj_1)
-2. pick(obj_000, obj_000, grasp_red_object_0, q_kin_red_object_1)
-3. move(q_kin_red_object_1, q_kin_free_023_3, free_023, traj_2)
-4. place(obj_000, free_023, grasp_red_object_0, q_kin_free_023_3)
-5. sense(blue_target, shadow_001)
-6. move(q_kin_free_023_3, q_kin_blue_target_0, shadow_001, traj_3)
-7. pick(blue_target, shadow_001, grasp_blue_target_0, q_kin_blue_target_0)
+1. move(q_home, #q1, b_cups_ud, #t5)
+2. pick(b_cups_ud, b_cups_ud, #g1, #q1)
+3. move(#q1, #q13, free_007, #t14)
+4. place(b_cups_ud, free_007, #g1, #q13)
+5. move(#q13, q_home, view__q_home, #t15)
+6. sense(dice, shadow_of_b_cups_ud, q_home)
+7. move(q_home, #q0, shadow_of_b_cups_ud, #t0)
+8. pick(dice, shadow_of_b_cups_ud, #g0, #q0)
+9. move(#q0, q_home, view__q_home, #t1)
 ```
 
-This says: move to the occluder, pick it up, move to free space, place it, sense the now-visible shadow, move to the target, pick it up.
+PDDLStream prints stream-sampled values as `#q`, `#g` and `#t`; in the plan that `plan()` returns, each is the sampled `RobotConfig`, `Grasp` or `Trajectory`, named `q_kin_<object>_<n>` (`q_stack_<object>_on_<support>_<n>` for a stack), `grasp_<object>_<n>` and `traj_<n>` by the stream counters. The plan says: move to the cup that blocks the fragment, pick it up, move to a free cell, place it, return home (a view configuration that keeps the arm out of the camera's view), sense the fragment behind the cup (assuming the die is there), move to the die, pick it up, and return home. The last move belongs to the bridge's goal `(and (holding dice) (at_config q_home))`; the pipeline's own holding goal ends at the pick.
+
+### Planning in the TAMPURA bridge
+
+The TAMPURA bridge (`tampura_bridge/`) runs the same `main()` and planner inside TAMPURA's world. It passes the domain file for its M8 switch (the generated one by default), declares the home configuration and the goal `(and (holding t) (at_config q_home))` (`goal_at_home`), re-solves every move made while holding with the held body as cargo, and plans with a 900 s default budget. Every `plan()` call and its result are written to the run ledger (`ledger.jsonl`, `plan` rows), which the bridge's gates read. See [Evaluation Framework](Evaluation_Framework) for the comparison with TAMPURA.
 
 ---
 
 ## Replanning Architecture
 
-When a plan fails during execution -- typically because sensing reveals the target is not in the expected shadow -- the execution loop updates belief state and requests a new plan.
+When a plan fails during execution (typically because sensing reveals the target is not in the expected shadow, or a pick fails) or finishes without reaching the goal, the execution loop updates the belief and requests a new plan.
 
 ```mermaid
 flowchart TD
-    A["Initial Plan"] --> B["Execute Actions"]
-    B --> C{"Sense outcome?"}
-    C -->|"found_target"| D["Pick / stack target -- Success"]
-    C -->|"clear_but_empty"| E["Mark shadow known-empty"]
-    C -->|"still_blocked"| F["Increment blocked counter"]
-    E --> G["Re-boxelize if registry dirty"]
-    F --> G
-    G --> H["Replan with updated belief"]
-    H --> B
+    A["plan() from the current belief"] --> B["Execute the actions in order"]
+    B --> C{"Outcome"}
+    C -->|"sense: found_target"| B
+    C -->|"sense: clear_but_empty, contains_nontarget"| E["Fragment removed, discoveries registered"]
+    C -->|"sense: still_blocked"| F["Strike counted, fragment shrunk"]
+    C -->|"failed action, belief changed"| H["Poses refreshed, lost objects retired"]
+    C -->|"observe: pose confirmed"| B
+    C -->|"observe: pose not confirmed"| G["Look configuration removed, strike counted"]
+    C -->|"observe: object lost"| H
+    C -->|"plan complete"| Z{"Goal reached?"}
+    Z -->|"yes"| Y["Done"]
+    Z -->|"no"| I["Re-boxelize if registry dirty"]
+    E --> I
+    F --> I
+    G --> I
+    H --> I
+    I --> A
 ```
+
+The loop also replans when the world-integrity monitor, a perception-only check after every move, pick, place and stack, finds that the belief changed (a body disturbed, toppled, off its support or lost, or a new body registered) while the hand is empty. While the hand holds an object, the plan continues and the next release observation absorbs the change. See [Execution Pipeline](Execution_Pipeline).
 
 ### Belief State Propagation
 
 | Information | How It Propagates |
 |-------------|-------------------|
-| Known-empty shadows | `BeliefState.get_known_empty_shadows()` grows monotonically; each replan excludes already-sensed shadows via KIF facts. |
-| Moved occluders | `BeliefState.occluders_moved` maps relocated objects to their new boxels; each replan places them at their destinations. |
+| Shadow fragments | `BeliefState` tracks each fragment as unknown, `not_here`, `found` or `unresolved`. A fragment sensed empty leaves the registry, and so does every other fragment the same render shows empty. A fragment parked as unresolved (three blocked observations, or three unlocalizable ones, counted separately) stays in the registry and goes to `plan()` in `known_empty_shadows` with the empty ones, so it gets a Know-If fact and is not offered again; the belief does not record it as empty, and the run outcome reports it as unsearched. Fragments cast by newly registered objects are added to the belief. |
+| Moved occluders | `BeliefState.occluders_moved` records each relocation as an annotation. After a place, the consumed free cell leaves the registry, the object's own OBJECT boxel is re-posed to the placed pose, and the blocker census is rebuilt and handed to the planner, so the object's new position is what the next init encodes. |
+| Object poses | Registered boxels are re-posed from fresh renders: after every sense, after failed picks and places, and by the integrity monitor. The plan client (the motion planner's collision world) is posed from the registry before every call, and a body the belief does not hold is parked far below the workspace. With M8, each boxel carries its `pose_radius`, which decides the `obj_pose_known` facts of the next init. |
 | Robot configuration | `current_config` is read from PyBullet's actual joint state, not the previous plan's expected outcome. |
-| Held object | If the robot is still holding something when a plan finishes or fails, `held_obj` is threaded into the next `plan()` (audit #58). |
+| Held object | If the robot is still holding something when a plan finishes or fails, `held_obj` is threaded into the next `plan()`. When no mission plan exists with an object held, the loop plans a disposal (goal `('handempty',)`), which places the object under the same placement facts; if that has no plan either, the episode ends with `no_plan_while_holding`, still holding. The object is never dropped blindly. |
+| Ungraspable objects | After three failed picks or three losses in transit, the object is added to `BoxelStreams.ungraspable_objects`, which persists across replans, and `sample_grasp` yields nothing for it. It is paroled after four replans, at most twice. |
 | Free-space partition | `reboxelize_free_space()` runs before the next `plan()` whenever the registry is dirty (see [Spatial Reasoning](Spatial_Reasoning)). |
 
 ### Convergence
 
-For N shadow candidates the system converges in at most N replan cycles (one per empty shadow), because the known-empty set grows monotonically and each replan searches strictly fewer candidates. The execution loop's `max_replans` budget adds margin for blocked-shadow retries -- see [Execution Pipeline](Execution_Pipeline).
+The loop has no per-episode replan cap; counters and wall-clock time bound it. It ends when the goal test passes (a holding goal: the target body is held, and the arm is home when the goal includes `(at_config q_home)`; a stack goal: every `(on a b)` clause holds), or when one of these fires:
+
+- for a holding goal, no unknown fragment remains and the target is not registered (`all_searched`, or `target_lost` if a goal object's region was observed empty);
+- `plan()` returns no plan: `pick_giveup` if a goal-critical object was marked ungraspable, `no_plan_binding_death` if skeletons existed, otherwise `planner_failed`;
+- no plan exists for the held object either (`no_plan_while_holding`);
+- three physical failures to stack the same pair (`stack_giveup`);
+- a goal-critical object leaves the table (`knocked_off_table`);
+- with a declared goal configuration, two consecutive planned moves home miss the at-home test (`home_not_reached`);
+- the evaluation runner's per-cell `--timeout` (default 300 s) kills the run (`timeout`).
+
+When the goal test passes but the physics check of the final state disagrees, the run is reported as `physics_mismatch`.
+
+Repeated failures are counted per object or fragment. Three blocked observations, or three unlocalizable ones, park a fragment; three failed picks or three losses in transit mark an object ungraspable; three observes that do not confirm the pose park the object. On a crowded table the cell test of the placement-blocking facts can leave no admissible placement cell, and the search then has no plan; `--corridor-test object` drops the cell test. A fragment sensed empty is removed and one render can clear several fragments, so the search shrinks. A sense that discovers a non-target object adds the object and its new fragments, so the number of replans is not bounded by the initial number of shadows.
 
 ### Debug Export
 
-`export_problem_pddl()` writes the static portion of the PDDL problem to `pddl/problem_debug.pddl` for offline analysis. Stream-certified facts (`kin_solution`, `motion`, `valid_grasp`) are absent because they are certified at runtime. The exported file is archived in the run log directory.
+`export_problem_pddl()` writes the static portion of the PDDL problem for offline analysis: a relative path (the default is `pddl/problem_debug.pddl`) resolves under the module's directory, an absolute path is written where it says. Stream-certified facts (`kin_solution`, `motion`, `valid_grasp`) are absent because they are certified at runtime. `main()` exports the initial problem once, before the planning loop, as `problem_debug.pddl` in the run directory (the system's temporary directory without a run logger) and archives a copy there as `problem_initial.pddl`. The export is taken before the observation configurations exist, so with M8 on it carries none of the M8 view facts.
+
+What a planning episode leaves in its run directory (`logs/run_<stamp>/`, or `ours/run_<stamp>/` under the bridge's save directory):
+
+| File | Planning content |
+|------|------------------|
+| `run_<stamp>.log` | The planner diagnostics above, the plan listing and the `[timing]` line of every call. |
+| `console_debug.log` | The raw stdout and stderr of the process, including PDDLStream's iteration and summary dumps and FastDownward's output (default console). |
+| `problem_debug.pddl`, `problem_initial.pddl` | The initial problem's static init facts and goal, exported once before the first plan, and its archived copy. |
+| `ledger.jsonl` | One `plan` row per `plan()` call (`mission` or `disposal`, the goal, the action list, `plan_time_s`) and the `domain` row. |
+| `eye.log`, `eye.jsonl` | World snapshots at the decision and observation points; the snapshot taken after each plan carries its actions and the planner's init. The `eye_<k>_camera.png` images are saved only with `--save-screenshots on` (and not when `BOXEL_EYE_IMAGES=0`). |
+| `timing_summary.json` | `plan_count`, `per_call_planning_time_s`, `total_planning_time_s`, `n_init_state_facts`, `n_facts_by_predicate`, `boxel_counts_per_replan`, and with M8 an `m8` block (executed observes, parked objects, per-plan render and fact counts). |
+
+`python tools/episode_metrics.py RUN [RUN ...]` tabulates planning calls, planning seconds, the M8 build time and the steps by kind from these records.
 
 ---
 
 **See Also:**
-- [PDDL Domain Reference](PDDL_Domain_Reference) -- The formal PDDL domain (actions, predicates, derived predicates).
-- [Robot Control and Streams](Robot_Control_and_Streams) -- The stream generators that produce geometric solutions.
-- [Execution Pipeline](Execution_Pipeline) -- How plans are executed and how replanning is triggered.
-- [Core Data Structures](Core_Data_Structures) -- `BoxelRegistry`, `RobotConfig`, `Trajectory`, `Grasp`, `BeliefState`.
-- [Design Decisions](Design_Decisions) -- Why optimistic sensing with replanning was chosen over conditional planning.
+- [PDDL Domain Reference](PDDL_Domain_Reference): The formal PDDL domain (actions, predicates, derived predicates).
+- [Robot Control and Streams](Robot_Control_and_Streams): The stream generators that produce geometric solutions.
+- [Execution Pipeline](Execution_Pipeline): How plans are executed and how replanning is triggered.
+- [Core Data Structures](Core_Data_Structures): `BoxelRegistry`, `RobotConfig`, `Trajectory`, `Grasp`, `BeliefState`.
+- [Design Decisions](Design_Decisions): Why optimistic sensing with replanning was chosen over conditional planning.
 
 ---
 
