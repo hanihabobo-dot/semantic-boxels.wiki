@@ -143,6 +143,8 @@ On Windows, `run.ps1` at the repository root starts a run in WSL with one word. 
 ```powershell
 run                         # TAMPURA's find_dice through the bridge, seed 0, in the GUI
 run tampura -Seed 7         # another seed
+run tampura -Seed [118, 102, 103] -Gen   # several seeds one after another, each on a scene from TAMPURA's own generator (seeds 100 to 139)
+run tampura -Draw boxels    # the GUI also draws the boxels (lines and labels only: nothing is added to the world or to a camera image)
 run tampura -Headless       # no GUI, the console only: a diagnostic run, never scored
 run boxels                  # our own random-pairs holding scene, seed 0, in the GUI (`boxels` alone is the same)
 run boxels -Seed 3 -Headless
@@ -153,7 +155,7 @@ run kill                    # ends every one of them
 run help                    # the full list; -DryRun prints the command instead of running it
 ```
 
-Further switches: `-Off` runs without the model tweaks (M8 to M10 and the aperture rule), `-Squeeze <mm>` sets the pick squeeze, `-Screenshots` saves the eye images, `-Music` and `-Sfx` turn on the console's sound, and `-Voice` lets Windows' voice read the narration. A `run tampura` episode writes its files to `archive/tampura_bridge_plan_2026-10-25/bf/gui_runs/<watch|headless>_s<seed>_<stamp>`; a `run boxels` run writes `logs/run_<timestamp>/`.
+A list of seeds runs one seed after another and ends with one line per seed; closing a GUI window goes on with the next seed and Ctrl-C stops the list. Further switches: `-Off` runs without the model tweaks (M8 to M10 and the aperture rule), `-Squeeze <mm>` sets the pick squeeze, `-Screenshots` saves the eye images, `-Music` and `-Sfx` turn on the console's sound, and `-Voice` lets Windows' voice read the narration. A `run tampura` episode writes its files to `archive/tampura_bridge_plan_2026-10-25/bf/gui_runs/<watch|headless>_s<seed>_<stamp>`; a `run boxels` run writes `logs/run_<timestamp>/`.
 
 The launcher refuses to start while another pipeline run is going, because two runs at once race on PDDLStream's temp directory; `run ps` marks a run whose window was closed. Closing the GUI window or pressing Ctrl-C ends the run for good. A closed PyBullet window leaves its client busy-waiting at full CPU and the process alive after its terminal is gone, so the launcher polls the run as a child process, watches the window and, when it disappears, ends the run with the help of `tools/run_procs.sh` (which also does the listing and the killing behind `run ps` and `run kill`). `tools/make_icon.py` draws the launcher's desktop icon (`tools/boxels.ico`).
 
@@ -166,7 +168,7 @@ PYTHONHASHSEED=0 PYTHONPATH=<repo>:<pddlstream_lib>:<tampura>:<tampura_environme
   python <repo>/tampura_bridge/run_bridge_on_finddice.py --global-seed 0 --vis 0
 ```
 
-The driver seeds the global random generators as TAMPURA's own `run_planner.py` does, builds TAMPURA's environment, checks that the loaded scene is the one pinned for the seed, registers a single action schema (`boxel_episode`) whose execution runs our whole episode inside TAMPURA's executing world, and runs TAMPURA's rollout with `BoxelBridgePolicy`. The terminal observation is built from physical readback alone (`tampura_bridge/scoring.py`: what the finger pads hold, the arm joints), and TAMPURA's own reward reads it. The driver combines that reward, the error state and the ledger gates into one outcome field; its exit code is 0 exactly when the outcome is success.
+The driver also takes `--slip-fixes` (the die-slip fixes of `slip_fixes.py`: four on by default, `none` for the base arm) and `--draw boxels`. It seeds the global random generators as TAMPURA's own `run_planner.py` does, builds TAMPURA's environment, checks that the loaded scene is the one pinned for the seed, registers a single action schema (`boxel_episode`) whose execution runs our whole episode inside TAMPURA's executing world, and runs TAMPURA's rollout with `BoxelBridgePolicy`. The terminal observation is built from physical readback alone (`tampura_bridge/scoring.py`: what the finger pads hold, the arm joints), and TAMPURA's own reward reads it. The driver combines that reward, the error state and the ledger gates into one outcome field; its exit code is 0 exactly when the outcome is success.
 
 The bridge's honesty contract (no welds, teleports or ground-truth reads, no plan post-processing, TAMPURA's seeds and scene files untouched) is enforced by the static gates in `tools/bridge_gates.py` and the runtime hooks in `tampura_bridge/gate_hooks.py` and `tampura_bridge/g13_runtime.py`. `tools/_bridge_campaign.py` runs the comparison: TAMPURA's own policy, timed by `tools/run_tampura_timed.py`, and our pipeline through the bridge on TAMPURA's seeds 0 to 19, serial and interleaved per seed, each episode under one 900 s wall cap. `tools/_bridge_report.py` turns a campaign directory into the paired per-seed table, an exact test on the discordant seeds, and the time statistics. Slurm job scripts for the cluster runs are in `tools/cluster/`. The plan and the decision records are in `PAPER_AUDIT.txt` (the restart plan for running our pipeline on TAMPURA's find_dice, with its dated entries) and in `archive/tampura_bridge_plan_2026-10-25/`.
 
@@ -195,8 +197,9 @@ See [Evaluation Framework](Evaluation_Framework) for the matrix presets, output 
 | Logging and Console | `RunLogger`, `console_ui` (custom) | Timestamped output capture, the run ledger, artefact archiving, the curated terminal console |
 | Evaluation | `eval_runner` / `eval_plotter` (custom) | Matrix sweeps, metrics aggregation, figures |
 | TAMPURA Bridge | `tampura_bridge/`, `tools/bridge_gates.py` | The pipeline inside TAMPURA's `find_dice` environment, with static and runtime gates |
-| Launcher | `run.ps1` (PowerShell, WSL) | One-word start of a run, process listing and clean-up |
+| Launcher | `run.ps1` (PowerShell, WSL) | One-word start of a run or of a list of seeds, process listing and clean-up |
+| Die-slip fixes | `slip_fixes.py`, `tools/slip_eval.py` | The switch registry of the fixes that keep a carried body in the pads, and their evaluation |
 
 ---
 
-*This wiki documents the Semantic Boxels codebase as of 2026-10-30 (branch `tampura-bridge`, commit `0cf619f`). For the current list of open issues and their resolution status, see [Known Issues and Roadmap](Known_Issues_and_Roadmap); the audit record in the repository root is `PAPER_AUDIT.txt`.*
+*This wiki documents the Semantic Boxels codebase as of 2026-11-08 (branch `tampura-bridge`, commit `048db1e`). For the current list of open issues and their resolution status, see [Known Issues and Roadmap](Known_Issues_and_Roadmap); the audit record in the repository root is `PAPER_AUDIT.txt`.*
