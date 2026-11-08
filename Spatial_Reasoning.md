@@ -264,6 +264,8 @@ These fields live in memory only; `to_dict()`, `boxel_data.json` and the ledger 
 
 **Fusion (M9).** The rectangle of each complete detection is fused into the boxel: its yaw is aligned to the stored one by quarter turns, the extents become the per-axis maximum and are capped at the maximum pinch span, and an observation larger than the stored extents by more than two pixel footprints is not fused. A fitted yaw below its camera's deadband is stored as 0.
 
+**Keeping a finer radius (`pose_radius_keep`, a default slip fix).** `record_detection` takes a `camera` argument (`eye` or `wrist`). With the fix on, a later complete detection of a body the belief already bounds does not loosen the radius beyond what the earlier detection still gives: the radius is `min(r_new, r_ref + |c_new - c_ref|)`, where `r_ref` and `c_ref` belong to the measured detection that set the current bound, and the shift is the larger of the shifts of the box centre and of the fitted rectangle's centre, so the bound holds for whichever centre a pick aims at. The reference is valid only while the radius is the one this rule last wrote and the box stands where that write left it (to 0.5 mm per axis); any other radius writer, or a box moved by a place or a partial re-pose, invalidates it, and a first registration is left as the formula sets it. The overhead camera's yaw does not replace a consistent wrist yaw: the wrist's yaw stays when the two discs overlap and the aligned yaws differ by less than the two cameras' yaw noises together. The extents and the rectangle centre stay the later detection's. See **Slip fixes** in the [Execution Pipeline](Execution_Pipeline) page.
+
 | Constant | Value | Meaning |
 |----------|-------|---------|
 | `DETECTION_PIXEL_NOISE_PX` | 1 px | Detection noise, declared a priori. |
@@ -275,7 +277,7 @@ These fields live in memory only; `to_dict()`, `boxel_data.json` and the ledger 
 
 The yaw noises and `PLACE_POSE_TOL` are 95th percentiles measured against ground truth on this repository's own scene objects, a die-sized box on the empty table and synthetic renders (`tools/_calib_pose_noise.py`), never on a TAMPURA layout.
 
-**Consumers.** `sample_grasp` offers grasps at the fitted yaw when M9 is on and the boxel has a valid yaw, and the AABB grasps otherwise. `execute_pick` opens the pads to the pinch half-width plus `pose_radius` plus 8 mm when `--pick-aperture-from-pose` is on, capped at the finger limit. Objects whose radius exceeds their margin get look views (next section).
+**Consumers.** `sample_grasp` offers grasps at the fitted yaw when M9 is on and the boxel has a valid yaw, and the AABB grasps otherwise (with `grasp_wrist_home` on, each yaw may be replaced by its pad-swapped twin, `pose_belief.wrist_home_twin`). `execute_pick` opens the pads to the pinch half-width plus `pose_radius` plus 8 mm when `--pick-aperture-from-pose` is on, capped at the finger limit. Objects whose radius exceeds their margin get look views (next section).
 
 ---
 
