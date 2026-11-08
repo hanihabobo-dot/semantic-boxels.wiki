@@ -4,7 +4,7 @@
 
 ## Overview
 
-This page documents the key design decisions in the Semantic Boxels system, their rationale, and where they deviate from the original thesis proposal. Each decision is grounded in practical constraints (PDDLStream limitations, simulation fidelity, development time) and in established patterns from the TAMP literature. It describes the code at commit `a66d95e` (2026-10-30, branch `tampura-bridge`).
+This page documents the key design decisions in the Semantic Boxels system, their rationale, and where they deviate from the original thesis proposal. Each decision is grounded in practical constraints (PDDLStream limitations, simulation fidelity, development time) and in established patterns from the TAMP literature. It describes the code at commit `048db1e` (2026-11-08, branch `tampura-bridge`).
 
 Accepted simplifications of the thesis are recorded in `THESIS_NOTES.md` (21 numbered sections; the file is `notes/THESIS_NOTES.md` at that commit); proposal alignment gaps are tracked as **PA-\*** items on [Known Issues and Roadmap](Known_Issues_and_Roadmap). Section references below (for example *§5*) point to `THESIS_NOTES.md`. Where a section there describes a state the code does not have (the constraint weld in §2, oracle detection in §1) or quotes other values (the action costs in §17), the code is authoritative and this page gives the code's values. The decisions of the paper work (the model tweaks, the TAMPURA bridge and its gates) are recorded in `PAPER_AUDIT.txt`.
 
@@ -98,7 +98,9 @@ This is a valid Know-If simplification (Bonet & Geffner style). **Status:** acce
 
 **Why 0.5 mm.** The squeeze is a position overdrive: the hold target sits inside the object, so the pads press with up to the motor budget. At a 3 mm squeeze the overdrive pushes the pads into a 5 g die until it is expelled on the move home (1 of 96 trials held); at 0.5 mm 93 of 96 held. The squeeze is a pipeline-wide parameter, not a setting for one environment.
 
-**Why not a weld.** A weld (`p.createConstraint(JOINT_FIXED)`) bypasses contact physics: it holds objects regardless of size or weight and never slips. The paper work allows no workaround except the hardcoded post-action lift (below), so the pad friction carries the object.
+**Force hold.** The position overdrive depends on where inside the close's contact tolerance the fingers stopped, and its force collapses to 0 N when the body shifts a few hundredths of a millimetre. After the 60-step position hold, the default `force_hold` slip fix therefore sets the finger target 4 mm inside the measured width with a motor budget of 10 N per finger, so each pad presses with that budget whatever the body's width does, and couples the two finger joints with a `JOINT_GEAR` constraint (PyBullet ignores the URDF's `<mimic>` tag, and force-limited fingers otherwise drift off centre). 10 N is one pipeline-wide value, not a setting for one environment: 5 N loses the 0.5 kg cube, 20 N sits at the solver's edge. It runs with 200 contact-solver iterations (`solver_iters`), because at PyBullet's 50 a firm grip on a 5 g die does not converge and expels it.
+
+**Why not a weld.** A weld (`p.createConstraint(JOINT_FIXED)`) bypasses contact physics: it holds objects regardless of size or weight and never slips. The paper work allows no workaround except the hardcoded post-action lift (below), so the pad friction carries the object. The finger gear couples the robot's own two finger joints and never touches the carried body.
 
 **Trade-off.** Grasps can genuinely miss (a lateral arrival error beyond the pre-grasp clearance), a block that falls over can present a footprint wider than the pinch limit on both axes and then has no grasp, and a failed attempt physically disturbs the scene. These are honest failures: grip verification aborts into a replan, the replan sees the disturbed scene through refreshed object boxels, and the IK gates keep reach-edge solutions from bulldozing it.
 
@@ -239,11 +241,19 @@ A pipeline run prints from Python and from C. PyBullet's `b3Printf` and `b3Warni
 
 **Decision:** `run.ps1` starts the pipeline as a child process and polls it, instead of making one blocking call into WSL.
 
-`run` (the bridge episode on TAMPURA's `find_dice`, seed 0, in the GUI) and `boxels` (our own random-pairs holding scene) are pointer scripts in `~/.local/bin` that call `run.ps1` in the repository root. `run help` lists the flags (`-Seed`, `-Headless`, `-Off`, `-Squeeze`, `-Screenshots`, `-Music`, `-Args` and others) and `-DryRun` prints the command instead of running it.
+`run` (the bridge episode on TAMPURA's `find_dice`, seed 0, in the GUI) and `boxels` (our own random-pairs holding scene) are pointer scripts in `~/.local/bin` that call `run.ps1` in the repository root. `run help` lists the flags (`-Seed` (one seed or a list), `-Headless`, `-Gen`, `-Draw`, `-Off`, `-Squeeze`, `-Screenshots`, `-Music`, `-Args` and others) and `-DryRun` prints the command instead of running it.
 
 Closing the GUI window or pressing Ctrl-C must end the run for good, but a closed window leaves PyBullet's client busy-waiting in C and the process outlives its terminal. A blocking call cannot notice that. The launcher therefore polls the child every 0.7 s and, for a GUI run, watches the PyBullet window on the Windows side (WSLg shows it as an `msrdc.exe` window titled "Bullet Physics..."). Once the window has been seen and then is gone, and the run does not end within 3 s, the launcher ends that run with `tools/run_procs.sh kill-mine`. If the launcher itself is stopped, its run gets 3 s and is then ended too. Ctrl-C needs no help from the launcher, because the console makes SIGINT lethal. The cursor is shown again whatever happened.
 
 Two pipeline runs never go at once, because PDDLStream's `temp/` directory is shared between runs and two runs race on it. The launcher refuses to start while a pipeline process is alive and prints the table that `run ps` shows: pid, age, CPU, a flag and what the process is. The flag `window closed` means the process's `console_debug.log` carries Xlib's "X connection ... broken" line; `quiet` means nothing was written to its run directory for 12 minutes, which a long plan search also looks like, so it is only a hint. `run kill` ends every pipeline process (TERM, then KILL).
+
+---
+
+## Slip Fixes Behind Named Switches
+
+**Decision:** Each candidate fix for a body slipping out of the pads between the pick and the goal is a switch registered by name (`slip_fixes.py`), asked at the one point where its behaviour differs, and named in `--slip-fixes`.
+
+A fix registers itself where it lives, so two fixes never edit the same line of a shared file, and `configure` refuses a name nobody registered, so a typo cannot run a base episode under a fix's label. Every arm of an evaluation is a switch set (`base` is none), the effective set is recorded in the run record, the ledger and the bridge episode, and `force_hold` refuses to run without `solver_iters`, so a forgotten switch cannot waste an arm. The four fixes of the chosen set are on by default (PAPER_AUDIT BF#62); `carry_hold_check` and `carry_trapezoid` are off by default. The fixes act on the executor, the contact physics and the belief's bookkeeping: none edits a plan between the planner and the executor, and none is specific to one environment.
 
 ---
 

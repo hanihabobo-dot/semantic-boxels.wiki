@@ -450,6 +450,6 @@ The result is a `List[BoxelData]` (object and shadow boxels) consumed by free-sp
 
 ---
 
-*This page describes the code as committed on 2026-10-30 (commit `0cf619f`).*
+*This page describes the code as committed on 2026-11-08 (commit `048db1e`).*
 
 [Back to Home](Home)
