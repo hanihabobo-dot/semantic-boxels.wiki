@@ -46,14 +46,14 @@ BoxelTestEnv(
 | `window_width` / `window_height` | `1280` / `600` | Size of the GUI window in pixels. |
 | `adopt_client` | `None` | An existing physics client to adopt as the executing world instead of building one (see Adopting an Existing World). |
 
-The constructor stores the camera parameters, connects the executing client (the GUI with mouse picking and the segmentation preview switched off, or `DIRECT`), resets it, sets gravity to -9.81 m/s^2 along z, switches real-time simulation off and adds the `pybullet_data` search path. It then opens the plan client (always `DIRECT`) with the same set-up, calls `_setup_scene()` and creates the helper modules. If scene construction raises, the clients it opened are disconnected before the exception propagates.
+The constructor stores the camera parameters, connects the executing client (the GUI with mouse picking and the segmentation preview switched off, or `DIRECT`), resets it, sets gravity to -9.81 m/s^2 along z, switches real-time simulation off and adds the `pybullet_data` search path. With the `solver_iters` slip fix on (a default), it sets `robot_utils.SOLVER_ITERATIONS` (200) contact-solver iterations per step on the executing client, and `reset()` sets them again after its `resetSimulation`; with `force_hold` on, `_setup_scene` couples the two finger joints with a `JOINT_GEAR` constraint on that client (see **Slip fixes** in [Execution Pipeline](Execution_Pipeline)). It then opens the plan client (always `DIRECT`) with the same set-up, calls `_setup_scene()` and creates the helper modules. If scene construction raises, the clients it opened are disconnected before the exception propagates.
 
 | Helper | Built with |
 |--------|------------|
 | `ShadowCalculator` | The camera position, the table surface height, `table_x_range` and `table_y_range`. |
 | `FreeSpaceGenerator` | The table surface height, `_SAFE_TABLE_X_RANGE` and `_SAFE_TABLE_Y_RANGE`. |
 | `UniformGridGenerator` | The same arguments with `cell_size=0.05`; `set_uniform_cell_size()` rebuilds it. |
-| `BoxelVisualizer` | No arguments. |
+| `BoxelVisualizer` | `phantoms=True`; `False` draws debug lines and labels only (see **BoxelVisualizer** below). |
 
 The free-space generators use the safe window rather than the wider shadow workspace, so no free cell overhangs the physical table edge.
 
@@ -296,6 +296,12 @@ The last column is `SCENE_MAP` in `tools/bridge_gates.py`, which pins the scene 
 
 The driver learns the scene from the one log line TAMPURA writes when it loads it (`Loading scene from <file>`) and reads nothing else of the file. A headless run whose loaded scene differs from the pinned one stops with an error. A GUI run (`--vis 1`) or a run with `--allow-g19-mismatch 1` goes on with the scene its machine gave the seed; it is for watching or diagnosis, is never scored, and the run ledger records the mismatch.
 
+### Generated Scenes
+
+TAMPURA's own generator, `tampura_environments/find_dice/env_generator.py`, makes further scenes. `tools/gen_find_dice_scenes.py` runs it unmodified as a script in a scratch working directory, with `random` and `numpy.random` seeded with the scene's seed, so scene `s` is the first scene their generator accepts after `random.seed(s)`; it never writes into their tree. Every seed's first accepted scene is kept, none is filtered or replaced, and a seed whose generator produces nothing within the timeout is listed as such. `tampura_bridge/gen_scenes/find_dice/` holds 40 scenes, seeds 100 to 139 (`find_dice_gen_s<seed>.json`), and `manifest.json`, which lists the generator's path, sha256 and TAMPURA commit and, per seed, the scene file with its sha256, the categories and the generation time.
+
+Their loader picks a random file of `tampura_environments/find_dice/problems` under the working directory, so an episode on a generated scene starts in a directory that holds only that scene and a link to their `env_configs/`; `run tampura -Seed N -Gen` and `tools/gen_scene_eval.py` both do this. The global seed of such an episode is the scene's seed. Gate G19 pins these seeds through the manifest: when the environment variable `BRIDGE_SCENE_MANIFEST` names it, `tools/bridge_gates.py` (`merge_scene_manifest`) adds its seeds to `SCENE_MAP`, and refuses a manifest that re-pins one of the campaign's twenty seeds.
+
 ### What the Adapter Declares
 
 `TampuraWorldEnv` registers the bodies of TAMPURA's world and builds the plan twin in the plan client (a fresh `DIRECT` client) from TAMPURA's own construction functions: the table, the Panda URDF and one YCB body per task object. It points `shadow_raycast_client` at the twin and sets the scene inputs below. Their values live in `tampura_bridge/task_spec.py`, each with its source.
@@ -312,7 +318,7 @@ The driver learns the scene from the one log line TAMPURA writes when it loads i
 
 The adapter's object table carries no pose, orientation or box of any body. Reading `ObjectInfo.position` raises, `oracle_detect_objects()` raises, `update_object_positions()` is a counted no-op and `reset()` raises, so nothing in the pipeline can read the adopted world's ground truth through the env. Their world has no ground plane, so the names `plane` and `table` both map to their table. The die's boxel exists only if perception registers it: `main()` runs with `oracle_phases=False` and the die as the named target.
 
-TAMPURA's world never sets gravity and never steps physics, so before any step the bridge sets, on the adopted client, the same gravity (-9.81 m/s^2), time step (1/240 s), pad friction (1.2), object friction (1.0) and finger opening (0.04 m) as our scenes, plus each task body's class mass (die 5.2 g, cups 13 to 21 g) and inertia. The bridge's plan, gates and measurements are in `PAPER_AUDIT.txt` and `archive/tampura_bridge_plan_2026-10-25/`.
+TAMPURA's world never sets gravity and never steps physics, so before any step the bridge sets, on the adopted client, the same gravity (-9.81 m/s^2), time step (1/240 s), pad friction (1.2), object friction (1.0) and finger opening (0.04 m) as our scenes, plus each task body's class mass (die 5.2 g, cups 13 to 21 g) and inertia, and with the slip fixes that are on (`d9_setup`) the 200 solver iterations and the finger gear constraint. The bridge's plan, gates and measurements are in `PAPER_AUDIT.txt` and `archive/tampura_bridge_plan_2026-10-25/`.
 
 ---
 
@@ -420,6 +426,8 @@ The result is a `List[BoxelData]` (object and shadow boxels) consumed by free-sp
 | `remove_boxel_viz(boxel_id)` | Removes all visuals for one boxel ID. |
 | `tracks_boxel(boxel_id)` | Whether any visual is still tracked for a boxel ID. |
 | `clear_all()` | Removes all debug items and phantom bodies. |
+
+**Lines only.** `BoxelVisualizer(phantoms=False)` draws the debug lines and labels and creates no phantom body: nothing in the simulated world is created, moved or removed, so the camera images are what they would be without the overlay, and `_draw_boxel_phantom` raises if it is reached. The bridge's `run tampura -Draw boxels` uses it (through `main(overlay_bodies=False)`), because a body created on the executing client is a G14 violation.
 
 **Color coding:** shadow boxels gray, free-space boxels cyan, occluder OBJECT boxels red, non-occluder OBJECT boxels blue. The `--show-free` flag includes free-space boxels in the overlay (`skip_free=False`); by default they are hidden to reduce clutter.
 
