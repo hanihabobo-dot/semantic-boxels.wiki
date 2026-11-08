@@ -438,14 +438,14 @@ The kinds the pipeline writes:
 |------|--------|---------|
 | `ledger_open` | `pid` | When the logger opens the ledger. |
 | `ledger_close` | `write_errors` | When it closes. |
-| `domain` | `file`, `sha`, `stream_file`, `stream_sha`, `switches` | After the planner loads its domain and stream files; `switches` is `pose_belief.SWITCHES` plus the run's other switches, such as `sense_over_region`. |
+| `domain` | `file`, `sha`, `stream_file`, `stream_sha`, `switches` | After the planner loads its domain and stream files; `switches` is `pose_belief.SWITCHES` plus the run's other switches, such as `sense_over_region` and `slip_fixes` (the effective set of the die-slip fixes, as `slip_fixes.spec()` prints it). |
 | `plan` | `plan_id`, `call`, `goal`, `targets`, `actions`, `plan_obj`, `plan_time_s` | After each `plan()` call. `call` is `mission`, or `disposal` for the `(handempty)` plan made when no mission plan exists while an object is held. |
 | `step` | `action`, `args`, `plan_obj` | When the dispatcher starts a step. |
 | `step_end` | `status` | When the step ends (statuses below). |
 | `move_resolve` | `goal_config`, `goal_equal`, `start_diff`, `cargo` | When a move is re-solved at run time from the arm's actual configuration. |
 | `at_home_test` | `passed`, `max_abs_err`, `hold_steps`, `consecutive_misses`, `config` | After a move to the declared goal configuration. |
 | `sense_result` | `reason`, `continue_` | After a sense (the fields of `ActionResult`). |
-| `observe_result` | `obj`, `status`, `lost`, `config`, `continue_` | After an `observe`. `status` is `observe_ok` or `observe_incomplete`; `continue_` is `True` when the plan goes on to its next step. |
+| `observe_result` | `obj`, `status`, `lost`, `config` | After an `observe`. `status` is `observe_ok` or `observe_incomplete`; the step ends with that status and the loop replans. |
 | `place_target` | `boxel`, `target_xy`, `boxel_center_xy` | Before a place, with the commanded target. |
 | `belief` | `region`, `op`, `status`, `channel`, plus provenance detail | On every change to a shadow fragment (below). |
 
@@ -501,7 +501,8 @@ The TAMPURA bridge runs one pipeline episode inside TAMPURA's executing world as
 | `stop_before_planning` | `bool` | `False` | Return after the first plan-twin sync, before any `plan()` call. |
 | `log_level` | `str` | `'smart'` | The pipeline's `--log-level`. |
 | `max_plan_time` | `float` | `900.0` | Per-call planner time limit in seconds (`--max-plan-time`). |
-| `switches` | `dict` | `{}` | Pipeline flags by name with string values, for example `m8`, `m9`, `m10`, `pick_aperture_from_pose`, `sense_over_region`, `grip_squeeze_mm` and `save_screenshots`. Each becomes the pipeline flag `--<name with hyphens> <value>`. |
+| `draw` | `frozenset` | empty | What the GUI draws besides the scene, a subset of `policy.DRAW_KINDS` (`boxels`; the driver's `--draw`, the launcher's `-Draw`). Ignored without the GUI. Drawing reads only our own registry and adds no body to the executing world. |
+| `switches` | `dict` | `{}` | Pipeline flags by name with string values, for example `m8`, `m9`, `m10`, `pick_aperture_from_pose`, `sense_over_region`, `grip_squeeze_mm`, `slip_fixes` (the effective set, `slip_fixes.resolve` of the flag) and `save_screenshots`. Each becomes the pipeline flag `--<name with hyphens> <value>`. |
 | `out` | `dict` | `{}` | Filled during the episode: `run_dir`, `observation`, `readback_identical`, `gates`, `error`, the settle disclosure and, from the driver, `g13_runtime`, `rewards`, `time_deltas`, `ledger_gates` and `outcome`. |
 | `driver` | `dict` | `{}` | The driver's clock stamps and RNG record, written to the ledger as the `driver_clock` row. |
 
