@@ -37,6 +37,7 @@ graph TD
         pose_belief["pose_belief.py"]
         observe_views["observe_views.py"]
         m8_domain["m8_domain.py"]
+        slip_fixes["slip_fixes.py"]
     end
     subgraph exec["Execution & orchestration"]
         test_full_pipeline["test_full_pipeline.py"]
@@ -120,6 +121,12 @@ graph TD
     test_full_pipeline --> telemetry
     test_full_pipeline --> run_logger
     test_full_pipeline --> console_ui
+    test_full_pipeline --> slip_fixes
+    boxel_env --> slip_fixes
+    execution --> slip_fixes
+    streams --> slip_fixes
+    robot_utils --> slip_fixes
+    pose_belief --> slip_fixes
     collect_eval_corpus --> boxel_env
     eval_runner -. subprocess .-> test_full_pipeline
     eval_plotter -. reads CSV .-> eval_runner
@@ -261,7 +268,7 @@ flowchart TD
 | `cell_merger.py` | `CellMerger`, `merge_free_space_cells` | Greedy merging of adjacent free-space cells into larger convex regions | [Spatial Reasoning](Spatial_Reasoning) |
 | `uniform_grid.py` | `UniformGridGenerator` | Static uniform 3D grid of free-space cells (uniform baseline) | [Spatial Reasoning](Spatial_Reasoning) |
 | `reboxelize.py` | `reboxelize_free_space` | Re-runs free-space generation and diffs against the registry between replans | [Spatial Reasoning](Spatial_Reasoning) |
-| `visualization.py` | `BoxelVisualizer`, `conceal_overlay_for_observation`, `restore_overlay_after_observation` | PyBullet debug drawing for boxels (on by default in GUI mode, off with `--no-boxel-viz`). The overlay is hidden for the duration of each observation render, so it never enters an observation | [Scene Environment](Scene_Environment) |
+| `visualization.py` | `BoxelVisualizer`, `conceal_overlay_for_observation`, `restore_overlay_after_observation` | PyBullet debug drawing for boxels (on by default in GUI mode, off with `--no-boxel-viz`; `BoxelVisualizer(phantoms=False)` draws lines and labels only, with no body in the world). The overlay is hidden for the duration of each observation render, so it never enters an observation | [Scene Environment](Scene_Environment) |
 
 ### Planning
 
@@ -269,10 +276,11 @@ flowchart TD
 |--------|---------------------|---------|---------------|
 | `pddlstream_planner.py` | `PDDLStreamPlanner`, `over_region_facts` | PDDLStream integration: `_build_init` (init facts, including the placement-blocking facts), the stream map, and `plan()` over PDDLStream's adaptive algorithm with a FastDownward search (`--planner`, default `ff-astar2`) | [Planning System](Planning_System) |
 | `streams.py` | `BoxelStreams`, `RobotConfig`, `Trajectory`, `Grasp` | PDDLStream stream generators: grasp sampling, IK, motion planning. With M9 on and a valid fitted yaw, `sample_grasp` offers grasps at the object's yaw | [Robot Control and Streams](Robot_Control_and_Streams) |
-| `robot_utils.py` | `RobotModel`, `RenderingLock`, `solve_ik`, `is_config_collision_free`, `move_robot_smooth`, `close_gripper_until_contact` | Franka Panda constants, the robot model resolved by joint and link names, IK, collision checking, gripper control with the pick squeeze (`GRIP_SQUEEZE`), the wrist-camera pose | [Robot Control and Streams](Robot_Control_and_Streams) |
+| `robot_utils.py` | `RobotModel`, `RenderingLock`, `solve_ik`, `is_config_collision_free`, `move_robot_smooth`, `close_gripper_until_contact` | Franka Panda constants, the robot model resolved by joint and link names, IK, collision checking, gripper control with the pick squeeze (`GRIP_SQUEEZE`) and the force hold of the `force_hold` slip fix, the solver-iteration constant of `solver_iters`, the wrist-camera pose | [Robot Control and Streams](Robot_Control_and_Streams) |
 | `pose_belief.py` | `SWITCHES`, `pose_radius`, `commit_margin`, `pose_known`, `record_detection` | The pose belief of M8 and M9: how uncertain an object's believed centre is (`pose_radius`) against how much error a top-down pinch tolerates (`commit_margin`). Holds the per-run switches of the model tweaks. Pure numpy | [Planning System](Planning_System) |
 | `observe_views.py` | `ObserveViews`, `wrist_render`, `wrist_observation` | M8's observation configurations: sense configurations that keep the arm out of the eye's view of a region, and look configurations for the wrist camera. Each candidate is judged by the executor's own render test in the plan twin | [Planning System](Planning_System) |
 | `m8_domain.py` | `generate`, `domain_file`, `sha` | M8's declared domain delta and the generator that applies it to `pddl/domain_pddlstream.pddl` | [PDDL Domain Reference](PDDL_Domain_Reference) |
+| `slip_fixes.py` | `register`, `configure`, `on`, `spec`, `resolve`, `DEFAULT_ON` | The switch registry of the die-slip fixes (`--slip-fixes`): a fix registers its name where it lives and asks `on(name)` where its behaviour differs. Four fixes are on by default (`solver_iters`, `force_hold`, `pose_radius_keep`, `grasp_wrist_home`), two are off (`carry_hold_check`, `carry_trapezoid`) | [Execution Pipeline](Execution_Pipeline) |
 
 #### Model tweaks and switches
 
@@ -286,13 +294,14 @@ flowchart TD
 | `--pick-aperture-from-pose` | on | The pads open to the pinch half-width plus the pose radius plus 8 mm, capped at the finger limit |
 | `--sense-over-region` | on | With M8, the arm senses a region from the target's pick configuration over it when the arm there keeps out of the eye's view, then picks from there. Off returns the arm to a static view configuration before every sense |
 | `--grip-squeeze-mm` | 0.5 | How far inside the measured width the pick's close holds the pads, in mm |
+| `--slip-fixes` | the four defaults | The die-slip fixes that are on (`slip_fixes.py`): empty for the defaults, `none` for none, or a comma list |
 
 ### Execution and Orchestration
 
 | Module | Key Class / Function | Purpose | Documented In |
 |--------|---------------------|---------|---------------|
-| `test_full_pipeline.py` | `main`, goal builders (`build_stack_goal`, `build_tray_stack_goal`), `goal_satisfied`, physics verifiers | Main entry point: end-to-end pipeline with phases, planning loop, action dispatch, replanning and the goal verification. Installs the console at its top and ends through `console_ui.finish` | [Execution Pipeline](Execution_Pipeline) |
-| `execution.py` | `execute_pick`, `execute_place`, `execute_stack`, `handle_sense_action`, `handle_observe_action`, `sense_shadow_from_render`, `compute_shadow_blockers`, `world_integrity_check`, `register_new_detections`, `refresh_object_aabbs`, `retire_lost_objects` | Physical action primitives translating PDDL actions to PyBullet motion (`execute_pick` applies M10 and the aperture rule), plus the perception and bookkeeping helpers that run between actions | [Execution Pipeline](Execution_Pipeline) |
+| `test_full_pipeline.py` | `main`, goal builders (`build_stack_goal`, `build_tray_stack_goal`), `goal_satisfied`, `stream_move_waypoints`, `carry_trapezoid_schedule`, physics verifiers | Main entry point: end-to-end pipeline with phases, planning loop, action dispatch, replanning and the goal verification. Installs the console at its top and ends through `console_ui.finish` | [Execution Pipeline](Execution_Pipeline) |
+| `execution.py` | `execute_pick`, `execute_place`, `execute_stack`, `handle_sense_action`, `handle_observe_action`, `sense_shadow_from_render`, `compute_shadow_blockers`, `world_integrity_check`, `register_new_detections`, `refresh_object_aabbs`, `retire_lost_objects`, `held_pad_contacts`, `carry_hold_begin`, `carry_hold_end` | Physical action primitives translating PDDL actions to PyBullet motion (`execute_pick` applies M10 and the aperture rule), plus the perception and bookkeeping helpers that run between actions | [Execution Pipeline](Execution_Pipeline) |
 | `belief.py` | `BeliefState` | Pure-Python epistemic state: per-shadow status (`unknown`, `not_here`, `found`, `unresolved`), moved occluders | [Core Data Structures](Core_Data_Structures) |
 | `run_logger.py` | `RunLogger`, `parse_pipeline_args`, `report_run_outcome`, `ledger_event` | Timestamped run directory and log, the CLI parser, the run ledger (`ledger.jsonl`) and run reporting (`timing_summary.json`). At the `smart` level `RunLogger` attaches the curated console, and `ledger_event` and `report_run_outcome` feed it | [Execution Pipeline](Execution_Pipeline) |
 
@@ -326,7 +335,7 @@ The observers read state and write files or terminal lines. None of them feeds t
 
 | Module | Key Definitions | Purpose |
 |--------|-----------------|---------|
-| `tampura_bridge/run_bridge_on_finddice.py` | `main` | Arm O's driver. Seeds the RNGs like TAMPURA's `run_planner.py`, builds TAMPURA's environment, checks the loaded scene file against the pinned seed-to-scene map, registers the `boxel_episode` schema and runs TAMPURA's rollout with the bridge policy. Writes `bridge_episode.json` with an outcome that combines TAMPURA's reward, any error and the ledger gates. Installs the console at its top and ends through `console_ui.finish` |
+| `tampura_bridge/run_bridge_on_finddice.py` | `main` | Arm O's driver. Seeds the RNGs like TAMPURA's `run_planner.py`, builds TAMPURA's environment, checks the loaded scene file against the pinned seed-to-scene map, registers the `boxel_episode` schema and runs TAMPURA's rollout with the bridge policy. Writes `bridge_episode.json` with an outcome that combines TAMPURA's reward, any error and the ledger gates, and two overview pictures of the final scene (`overview_final.png`, `overview_final_top.png`, with the target ringed; only when the eye images are wanted). Takes `--slip-fixes` and `--draw boxels` (the GUI also draws the boxels, lines only) beside the model switches. Installs the console at its top and ends through `console_ui.finish` |
 | `tampura_bridge/policy.py` | `make_execute_fn`, `register_schema`, `bridge_policy_class` | The policy and the `boxel_episode` schema. The episode sets up the run logger and ledger, applies the declared physics set-up, runs the env adapter and `main()`, and builds the terminal observation from physical readback |
 | `tampura_bridge/env_adapter.py` | `TampuraWorldEnv` | A `BoxelTestEnv` subclass over TAMPURA's executing world through the adopt-client path. Registers TAMPURA's bodies from its identity map and builds the plan twin in a fresh `DIRECT` client. Its object table carries no pose, and oracle calls raise |
 | `tampura_bridge/task_spec.py` | constants | The declared task knowledge for `find_dice`: target category, hollow categories and cavities, class sizes, masses and frictions, the camera, the workspace window, the home configuration |
@@ -334,20 +343,24 @@ The observers read state and write files or terminal lines. None of them feeds t
 | `tampura_bridge/gate_hooks.py` | `install`, `GateConfig`, `GateViolation` | Runtime gate hooks. They wrap the pybullet calls that write world state or read ground truth, the camera, the motor commands and the planner call. A violation increments a counter, writes a ledger row and raises |
 | `tampura_bridge/g13_runtime.py` | `check_arm_o`, `check_arm_t` | Per-run checks before TAMPURA's rollout: which schemas are registered, that no monkeypatch touches TAMPURA's classes, that loaded modules come from its checkout |
 | `tampura_bridge/timed_policy.py` | `TampuraPolicyTimed` | Arm T's policy: TAMPURA's own, with `get_action` timed into a side log |
-| `tampura_bridge/tests/` | pytest cases | The gate hooks, the scoring controls, the ledger reader, the checks of TAMPURA's code and the adopted episode |
-| `tools/bridge_gates.py` | `static`, `domain`, `ledger`, `tree`, `tdriver`, `all` | The gates that run outside the pipeline process: import-graph and source-scan checks (with the reviewed `tools/bridge_gates_allowlist.txt`), the domain and stream hash check, the run-ledger reader, the check of TAMPURA's trees, and the check that arm T's driver matches `run_planner.py` |
+| `tampura_bridge/tests/` | pytest cases | The gate hooks, the scoring controls, the ledger reader, the checks of TAMPURA's code, the adopted episode and the `-Draw boxels` option |
+| `tools/bridge_gates.py` | `static`, `domain`, `ledger`, `tree`, `tdriver`, `all` | The gates that run outside the pipeline process: import-graph and source-scan checks (with the reviewed `tools/bridge_gates_allowlist.txt`), the domain and stream hash check, the run-ledger reader, the check of TAMPURA's trees, and the check that arm T's driver matches `run_planner.py`. `BRIDGE_SCENE_MANIFEST` adds the generated scenes' seeds to the scene map |
 | `tools/_bridge_campaign.py`, `tools/_bridge_report.py` | CLI utilities | The campaign harness (both arms, seeds 0 to 19, two repetitions, serial and interleaved per seed, one wall-clock cap per episode) and its report (paired table, McNemar and Fisher tests, Wilson intervals, anytime figure) |
 | `tools/run_tampura_timed.py`, `tools/tampura_sweep_cluster.py` | CLI utilities | Arm T's driver (TAMPURA's `run_planner.py` plus one import) and a headless multi-seed sweep of TAMPURA |
+| `tools/gen_find_dice_scenes.py`, `tools/gen_scene_eval.py` | CLI utilities | Scenes from TAMPURA's own generator (`tampura_bridge/gen_scenes/find_dice/`, seeds 100 to 139, with a manifest) and the evaluation of both arms on them |
+| `tools/slip_eval.py`, `tools/slip_check.sh` | CLI utilities | The die-slip fixes' evaluation (arm O alone, one arm per switch set) and the checks of one checkout |
+| `tools/draw_equiv_run.py`, `tools/draw_equiv_compare.py` | CLI utilities | The check that `-Draw boxels` changes nothing the run does or sees: a bridge run with every camera image hashed, and the record-for-record comparison of two such runs |
 | `tools/gen_bridge_domain.py` | CLI utility | Writes `pddl/domain_pddlstream_m8.pddl` from the live domain and M8's delta (`--check` reports a stale file) |
-| `tools/cluster/` | Slurm scripts | Jobs for the chair's cluster: setup of both arms, the bridge run, the campaign, acceptance runs. `push_snapshot.ps1` uploads one commit as an immutable `git archive` snapshot; `prune_work.sh` keeps the cluster data under a size cap |
+| `tools/cluster/` | Slurm scripts | Jobs for the chair's cluster: setup of both arms, the bridge run, the campaign, acceptance runs, the slip and generated-scene evaluations. `push_snapshot.ps1` uploads one commit as an immutable `git archive` snapshot; `prune_work.sh` keeps the cluster data under a size cap |
 
 ### Launcher and Run Tools
 
 | File | Purpose |
 |------|---------|
-| `run.ps1` | One-word launcher in PowerShell, starting the run in WSL. `run tampura` runs the bridge episode on `find_dice` in the GUI (seed 0); `run boxels` runs the pipeline's own `random-pairs` holding scene with the same console and planner. Options include `-Seed`, `-Headless`, `-Scene`, `-Goal`, `-Occluders`, `-Off` (M8 to M10 and the aperture rule off), `-Squeeze`, `-Screenshots`, `-Music`, `-Sfx`, `-Voice`, `-Args` and `-DryRun`. `run ps` lists and `run kill` ends pipeline processes. It refuses to start while another pipeline run is going, because two runs race on PDDLStream's `temp/` directory. It runs the pipeline as a child process and ends it when the GUI window is closed; Ctrl-C ends it at once through the console's SIGINT handling. Two pointer scripts in `~/.local/bin` (`run`, `boxels`) call it from any directory |
-| `tools/run_procs.sh` | `list`, `kill` and `kill-mine` for pipeline processes, behind `run ps` and `run kill`. A process whose GUI window was closed spins in PyBullet's client at full CPU; `list` flags it as `window closed` |
-| `tools/watch.ps1`, `tools/watch_carry.ps1` | Watch a `find_dice` seed (or the pipeline's own scene with `-Ours`) in the GUI, and watch a pinched body carried home with the hold detector's verdict beside its true position |
+| `run.ps1` | One-word launcher in PowerShell, starting the run in WSL. `run tampura` runs the bridge episode on `find_dice` in the GUI (seed 0); `run boxels` runs the pipeline's own `random-pairs` holding scene with the same console and planner. Options include `-Seed` (one seed or a list, run in sequence), `-Headless`, `-Gen` (a scene from TAMPURA's generator), `-Draw boxels`, `-Scene`, `-Goal`, `-Occluders`, `-Off` (M8 to M10 and the aperture rule off), `-Squeeze`, `-Screenshots`, `-Music`, `-Sfx`, `-Voice`, `-Args` and `-DryRun`. `run ps` lists and `run kill` ends pipeline processes. It refuses to start while another pipeline run is going, because two runs race on PDDLStream's `temp/` directory. It runs the pipeline as a child process and ends it when the GUI window is closed; Ctrl-C ends it at once through the console's SIGINT handling. Two pointer scripts in `~/.local/bin` (`run`, `boxels`) call it from any directory |
+| `tools/run_procs.sh` | `list`, `kill` and `kill-mine` for pipeline processes (the pipeline, the bridge driver, arm T's runner and the draw-equivalence harness), behind `run ps` and `run kill`. A process whose GUI window was closed spins in PyBullet's client at full CPU; `list` flags it as `window closed` |
+| `tools/watch.ps1`, `tools/watch_carry.ps1` | Watch a `find_dice` seed (or the pipeline's own scene with `-Ours`) in the GUI (`-ReturnHome` turns the over-region fold off, `-Before` also drops the search settings, for A/B watching), and watch a pinched body carried home with the hold detector's verdict beside its true position |
+| `tools/track_worktree.ps1`, `tools/slip_worktree.ps1` | A sibling worktree and branch for one development track (`track/<name>`, cut from a stable base tag) or for one die-slip fix (`slip/<name>`); `-Remove` removes the worktree and keeps the branch, `-List` lists them. The checkout is made with `core.autocrlf` off, and `.gitattributes` keeps `*.sh` and `*.sbatch` at LF in every checkout |
 | `tools/console_speaker.ps1` | The Windows side of the console's sound: loops the music, plays the effects and speaks on request |
 | `tools/sprite_tool.py`, `tools/sprites/` | The sprite sources (one text file per sprite) and the tool that validates a sprite and assembles `console_art.py` |
 | `tools/make_icon.py` | Draws the launcher's desktop icon (`tools/boxels.ico`, `tools/boxels_icon.png`) |
@@ -460,9 +473,11 @@ Semantic_Boxels/                    # Main code repository
 │   ├── scoring.py                  # Terminal observation from readback
 │   ├── gate_hooks.py               # Runtime gate hooks
 │   ├── g13_runtime.py              # Per-run checks of TAMPURA's code
+│   ├── gen_scenes/find_dice/       # Scenes from TAMPURA's generator (seeds 100 to 139) and manifest.json
 │   ├── timed_policy.py             # Arm T's timed policy
 │   └── tests/                      # pytest cases for the gates and the adopted episode
-├── tests/                          # pytest cases: pose belief and writers, M8 observe, M9 grasp,
+├── slip_fixes.py                   # Switch registry of the die-slip fixes (--slip-fixes)
+├── tests/                          # pytest cases: pose belief and writers, M8 observe, M9 grasp, the slip fixes, the launchers, the draw tools,
 │                                   #   the kin stream's contact pose, sense over a region, eye images, ...
 ├── tools/
 │   ├── bridge_gates.py             # The bridge's gates (static, domain, ledger, tree, T driver)
@@ -473,6 +488,11 @@ Semantic_Boxels/                    # Main code repository
 │   ├── tampura_sweep_cluster.py    # Headless multi-seed sweep of TAMPURA
 │   ├── gen_bridge_domain.py        # Writes pddl/domain_pddlstream_m8.pddl
 │   ├── cluster/                    # Slurm scripts, snapshot upload, cluster data cap
+│   ├── slip_eval.py, slip_check.sh # Die-slip fixes: evaluation and per-checkout checks
+│   ├── gen_find_dice_scenes.py     # Scenes from TAMPURA's generator
+│   ├── gen_scene_eval.py           # Both arms on those scenes
+│   ├── draw_equiv_run.py, draw_equiv_compare.py   # Check that -Draw changes nothing
+│   ├── track_worktree.ps1, slip_worktree.ps1      # Worktrees for tracks and fixes
 │   ├── episode_metrics.py          # Time and action metrics of runs
 │   ├── eye.py                      # Query a run's eye.jsonl snapshots
 │   ├── calibrate_debug_camera.py   # Recomputes the GUI debug-camera constants
