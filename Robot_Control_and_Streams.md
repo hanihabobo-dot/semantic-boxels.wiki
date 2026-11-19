@@ -279,7 +279,7 @@ A reference-counted context manager that disables PyBullet rendering around IK a
 
 ## Actuation
 
-Every stepping loop in `robot_utils.py` also calls `telemetry.tick()`, a no-op unless the world telemetry recorder is armed.
+Every stepping loop in `robot_utils.py` also calls `telemetry.tick()`, a no-op unless the world telemetry recorder is armed. The three gripper functions below report their command to the recorder through `telemetry.gripper_command()`: an open (`placing=True` when it is the release of a place or a stack, which the recorder's drop count must not count) or a close. `detect_execution_collisions()` and the executor's held-object checks (place and stack entry, the re-verify after the lift, the carry hold check) also add to the run's counts (`world_counts`); the counts are recorded in the run summary and nothing reads them during the run.
 
 ### `move_robot_smooth()` (`robot_utils.py`)
 
@@ -312,7 +312,7 @@ Control the parallel-jaw gripper.
 
 | Function | Mechanism | Notes |
 |----------|-----------|-------|
-| `open_gripper(robot_id, gui=False)` | 160 steps of `POSITION_CONTROL` toward 0.04 m per finger (force 200); prints a stall warning if either finger ends short of 0.038 m | Motor-driven release: no teleport and no constraint. The pads withdraw normal to the faces they press on, so breaking contact is not a friction fight and plain position control reaches the maximum opening. `_release_and_verify_drop` reads the same finger joint states and fails the release if the fingers did not open. |
+| `open_gripper(robot_id, gui=False, placing=False)` | 160 steps of `POSITION_CONTROL` toward 0.04 m per finger (force 200); prints a stall warning if either finger ends short of 0.038 m | Motor-driven release: no teleport and no constraint. The pads withdraw normal to the faces they press on, so breaking contact is not a friction fight and plain position control reaches the maximum opening. `_release_and_verify_drop` reads the same finger joint states and fails the release if the fingers did not open. |
 | `close_gripper(robot_id, gui=False, target_finger_pos=0.01, force=60)` | 60 steps of `POSITION_CONTROL` toward `target_finger_pos` per finger | Sets a finger position. `execute_pick` uses it for the pre-grasp aperture (below). Motor targets persist across simulation steps. |
 | `close_gripper_until_contact(robot_id, gui=False, force=60.0, squeeze=None, ignore_body_ids=frozenset(), step=0.0005, max_steps=240)` | Advances the finger target `step` (0.5 mm) per simulation step under `force` until both pads touch something, then holds a squeeze target inside the measured width | The load path of `execute_pick`. Returns the measured half-width in metres (the finger position at contact), or `None` when the fingers closed to near zero without both pads touching. |
 
