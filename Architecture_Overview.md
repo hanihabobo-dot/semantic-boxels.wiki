@@ -4,7 +4,7 @@
 
 ## Overview
 
-This page gives a bird's-eye view of the Semantic Boxels system. It shows the module dependency hierarchy, the end-to-end data flow from camera observation through planning to execution, and a summary of every active module and the main tools in the repository: the pipeline itself, the run observers and the curated console, the evaluation tools, and the TAMPURA bridge that runs the pipeline inside TAMPURA's `find_dice` environment. For detailed documentation of individual modules, follow the links to the respective pages.
+This page gives a bird's-eye view of the Semantic Boxels system. It shows the module dependency hierarchy, the end-to-end data flow from camera observation through planning to execution, and a summary of every active module and the main tools in the repository: the pipeline itself, the run observers and the curated console, the evaluation tools, the TAMPURA bridge that runs the pipeline inside TAMPURA's `find_dice` environment, and the 3-D Wumpus world. For detailed documentation of individual modules, follow the links to the respective pages.
 
 ---
 
@@ -50,6 +50,7 @@ graph TD
         console_art["console_art.py"]
         console_audio["console_audio.py"]
         telemetry["telemetry.py"]
+        world_counts["world_counts.py"]
         world_eye["world_eye.py"]
     end
     subgraph eval["Evaluation (offline)"]
@@ -106,6 +107,11 @@ graph TD
     world_eye --> robot_utils
     world_eye --> telemetry
     belief --> run_logger
+    execution --> world_counts
+    robot_utils --> world_counts
+    run_logger --> world_counts
+    test_full_pipeline --> world_counts
+    eval_runner --> world_counts
     run_logger --> console_ui
     console_ui -.-> console_art
     console_ui -.-> console_audio
@@ -132,7 +138,7 @@ graph TD
     eval_plotter -. reads CSV .-> eval_runner
 ```
 
-`boxel_data.py` is the central hub: the geometry producers, the streams, the planner, the executor and the world eye all import it, and `BoxelData` is the only boxel representation. The producers (`FreeSpaceGenerator`, `CellMerger`, `ShadowCalculator`) emit it directly. `boxel_data.py` imports `ledger_belief` from `run_logger.py`, so a registry change that removes a shadow writes a belief row to the run ledger. `perception.py`, `pose_belief.py`, `telemetry.py` and `m8_domain.py` import no repository module. `test_full_pipeline.py` also imports `boxel_data`, `cell_merger`, `free_space`, `perception`, `robot_utils`, `streams` and `visualization` directly; those edges are left out of the diagram. `smart_filter.py` is imported by no module.
+`boxel_data.py` is the central hub: the geometry producers, the streams, the planner, the executor and the world eye all import it, and `BoxelData` is the only boxel representation. The producers (`FreeSpaceGenerator`, `CellMerger`, `ShadowCalculator`) emit it directly. `boxel_data.py` imports `ledger_belief` from `run_logger.py`, so a registry change that removes a shadow writes a belief row to the run ledger. `perception.py`, `pose_belief.py`, `telemetry.py`, `world_counts.py` and `m8_domain.py` import no repository module. `test_full_pipeline.py` also imports `boxel_data`, `cell_merger`, `free_space`, `perception`, `robot_utils`, `streams` and `visualization` directly; those edges are left out of the diagram. `smart_filter.py` is imported by no module.
 
 The evaluation tools are offline: `eval_runner.py` spawns `test_full_pipeline.py` as a subprocess per cell (it does not import it), and `eval_plotter.py` consumes the resulting CSV.
 
@@ -149,6 +155,8 @@ graph TD
         gate_hooks["gate_hooks.py"]
         g13_runtime["g13_runtime.py"]
         timed_policy["timed_policy.py"]
+        camera_overlay["camera_overlay.py"]
+        final_world["final_world.py"]
     end
     subgraph pipe["Pipeline modules"]
         test_full_pipeline["test_full_pipeline.py"]
@@ -159,6 +167,7 @@ graph TD
         m8_domain["m8_domain.py"]
         robot_utils["robot_utils.py"]
         telemetry["telemetry.py"]
+        world_counts["world_counts.py"]
         world_eye["world_eye.py"]
     end
     subgraph drv["tools/"]
@@ -171,6 +180,7 @@ graph TD
     run_bridge --> console_ui
     run_bridge --> policy
     run_bridge --> g13_runtime
+    run_bridge --> world_counts
     run_bridge -. loads by path .-> bridge_gates
     policy --> test_full_pipeline
     policy --> m8_domain
@@ -182,6 +192,9 @@ graph TD
     policy --> gate_hooks
     policy --> scoring
     policy --> task_spec
+    policy --> camera_overlay
+    camera_overlay --> run_logger
+    camera_overlay -.-> console_ui
     env_adapter --> boxel_env
     env_adapter --> boxel_types
     env_adapter --> gate_hooks
@@ -191,13 +204,85 @@ graph TD
     gate_hooks --> run_logger
     g13_runtime -.-> env_adapter
     timed_policy --> g13_runtime
+    timed_policy --> final_world
     run_tampura_timed --> timed_policy
     bridge_campaign -. spawns .-> run_bridge
     bridge_campaign -. spawns .-> run_tampura_timed
     bridge_report -. reads campaign files .-> bridge_campaign
 ```
 
-The bridge sits on top of the pipeline. `policy.py` runs `test_full_pipeline.main()` inside TAMPURA's rollout, `env_adapter.py` subclasses `BoxelTestEnv`, and `run_bridge_on_finddice.py` is the driver of arm O (the boxel pipeline run through the bridge). `timed_policy.py` belongs to arm T (TAMPURA as shipped, timed). `gate_hooks.py` also reaches `robot_utils`, `streams`, `pddlstream_planner`, `telemetry`, `world_eye`, `boxel_env` and `boxel_data` through imports inside functions, to wrap them at runtime.
+The bridge sits on top of the pipeline. `policy.py` runs `test_full_pipeline.main()` inside TAMPURA's rollout, `env_adapter.py` subclasses `BoxelTestEnv`, and `run_bridge_on_finddice.py` is the driver of arm O (the boxel pipeline run through the bridge). `timed_policy.py` belongs to arm T (TAMPURA as shipped, timed) and calls `final_world.py` once after TAMPURA's rollout. `camera_overlay.py` is the observer behind `-Draw cameras`. `gate_hooks.py` also reaches `robot_utils`, `streams`, `pddlstream_planner`, `telemetry`, `world_eye`, `boxel_env` and `boxel_data` through imports inside functions, to wrap them at runtime.
+
+### Wumpus world imports
+
+```mermaid
+graph TD
+    subgraph wumpus["wumpus/"]
+        run_wumpus["run_wumpus.py"]
+        world["world.py"]
+        env["env.py"]
+        incidents["incidents.py"]
+        knowledge["knowledge.py"]
+        explore["explore.py"]
+        lw1_driver["lw1_driver.py"]
+        lw1_exec["lw1_exec.py"]
+        lw1_problem["lw1_problem.py"]
+        trace["trace.py"]
+        replay["replay.py"]
+        narrate["narrate.py"]
+        console_words["console_words.py"]
+        narrate_demo["narrate_demo.py"]
+        paint_render["paint_render.py"]
+    end
+    subgraph pipe["Pipeline modules"]
+        boxel_data["boxel_data.py"]
+        perception["perception.py"]
+        robot_utils["robot_utils.py"]
+        run_logger["run_logger.py"]
+        console_ui["console_ui.py"]
+    end
+
+    env --> world
+    env --> incidents
+    env --> boxel_data
+    env --> perception
+    env --> robot_utils
+    env -.-> knowledge
+    run_wumpus --> world
+    run_wumpus --> console_ui
+    run_wumpus -.-> env
+    run_wumpus -.-> incidents
+    run_wumpus -.-> narrate
+    run_wumpus -.-> explore
+    run_wumpus -.-> lw1_driver
+    run_wumpus -.-> paint_render
+    run_wumpus -.-> run_logger
+    lw1_driver --> lw1_exec
+    lw1_driver --> lw1_problem
+    lw1_driver --> incidents
+    lw1_driver --> trace
+    lw1_driver --> world
+    lw1_driver -.-> narrate
+    lw1_driver -.-> env
+    lw1_problem --> world
+    replay --> lw1_exec
+    replay --> incidents
+    replay --> trace
+    replay --> world
+    replay -.-> env
+    paint_render --> env
+    paint_render --> knowledge
+    narrate --> console_ui
+    narrate --> run_logger
+    narrate -.-> console_words
+    console_words --> console_ui
+    narrate_demo --> narrate
+    narrate_demo --> console_ui
+    narrate_demo --> world
+    narrate_demo -.-> run_logger
+```
+
+`wumpus/` is a package of its own beside the pipeline: `env.py` builds the world in PyBullet and imports `boxel_data`, `perception` and `robot_utils`, and `run_wumpus.py` runs one episode with a controller (`explore.py` or `lw1_driver.py`). `narrate.py` writes the controller's events to the run ledger and so to the curated console, whose words for this world come from `console_words.py`. `lw1_driver.py`, `lw1_exec.py`, `lw1_problem.py`, `trace.py` and `replay.py` connect the LW1 planner to the robot. The pipeline modules import nothing from `wumpus/`. [Wumpus World](Wumpus_World) describes the package.
 
 ---
 
@@ -311,21 +396,21 @@ The observers read state and write files or terminal lines. None of them feeds t
 
 | Module | Key Class / Function | Purpose | Documented In |
 |--------|---------------------|---------|---------------|
-| `telemetry.py` | `WorldTelemetry`, `enable`, `disable` | Frame-level world telemetry: every body's pose, velocity, tilt and contacts, the arm's joints and end-effector speed, written to `telemetry.log` and `telemetry.jsonl` in the run directory. Heartbeats and physical events (fling, grip loss, topple, off-table, joint jump) go to the run log. On for headless runs, off under the GUI (`--telemetry` and `--no-telemetry` override) | [Execution Pipeline](Execution_Pipeline) |
+| `telemetry.py` | `WorldTelemetry`, `enable`, `disable` | Frame-level world telemetry: every body's pose, velocity, tilt and contacts, the arm's joints and end-effector speed, written to `telemetry.log` and `telemetry.jsonl` in the run directory. Heartbeats and physical events (fling, grip loss, topple, off-table, joint jump) go to the run log. On for headless runs, off under the GUI (`--telemetry` and `--no-telemetry` override). Its counts mode (`counts_only`) records no frames and keeps only the run's drop and collision counts; the recorder keeps the same counts, and both modes write them to `world_counts.json` | [Execution Pipeline](Execution_Pipeline) |
+| `world_counts.py` | `episode_fields`, `from_run_dir`, `from_bridge_episode`, `wanted`, `notice_drop`, `report_collision` | The drop and collision fields of every episode record: `drops`, `collisions`, `drop_detector`, `collision_detector` and `clean_success` (success with no drop and no collision). A count that nothing could take reads `not detected`, never 0. The simulator's counts come from the telemetry observer; the robot's own notices (`drops_noticed`, `collisions_reported`) are counted in `execution.py` and `robot_utils.py` and only recorded. `--world-counts auto` (the default) gets the counts in every headless run, from the recorder when it is on and from the counts mode when it is off; under the GUI only `on` arms them, and `off` leaves the counts mode out. It imports no simulator and no repository module, so the runner, the bridge driver and the harnesses share it | [Execution Pipeline](Execution_Pipeline) |
 | `world_eye.py` | `WorldEye`, `enable`, `snapshot` | Textual snapshots of the world, the belief and the camera view at the initial observation, after every plan, before every action, at every sense and at the end: `eye.log` to read, `eye.jsonl` for `tools/eye.py`. The camera and GUI images are saved only with `--save-screenshots on`, and `BOXEL_EYE_IMAGES=0` vetoes them | [Execution Pipeline](Execution_Pipeline) |
-| `console_ui.py` | `install_early`, `attach`, `on_ledger_event`, `finish`, `Console` | The curated console of the `smart` log level (the default). The robot narrates its episode in the first person: a banner, what it sees, what it intends before each plan, one line per step with its outcome, notable observations, warnings and a closing verdict. While it is busy, an animated colour sprite is drawn beside a status line. At start-up it points file descriptors 1 and 2 at a debug file (`<run_dir>/console_debug.log` once the run directory exists), so PyBullet, PDDLStream and FastDownward output reaches files only. Events come from `run_logger.py`: ledger rows, the stdout tee and the run outcome. Layouts: the animated block from 48 columns and 12 rows, a one-line status in a narrower terminal, plain text when output is captured. While installed it leaves SIGINT at its default action, so Ctrl-C ends the process at once, even when it is stuck in C code. The raw levels (`normal`, `quiet`, `verbose`) leave the terminal untouched | [Execution Pipeline](Execution_Pipeline) |
-| `console_art.py` | `SPRITES`, `PALETTE`, `ASCII_MAP` | Data only: 13 sprites (startup, think, move, carry, home, look, retract, pick, place, hide, stack, sense, observe), the colour palette and ASCII stand-ins for locales without UTF-8. Generated by `tools/sprite_tool.py` from `tools/sprites/*.txt` | [Execution Pipeline](Execution_Pipeline) |
-| `console_audio.py` | `Audio`, `wanted` | Opt-in sound for the console: synthesized retro sci-fi music that follows what the robot does, and a few effects. The WAV files are played through Windows by `tools/console_speaker.ps1`. Off unless `SB_AUDIO` is `on`, `music` or `sfx`; `SB_VOICE=on` adds Windows' voice for the narration | [Execution Pipeline](Execution_Pipeline) |
+| `console_ui.py` | `install_early`, `attach`, `on_ledger_event`, `finish`, `set_task`, `Console` | The curated console of the `smart` log level (the default). The robot narrates its episode in the first person: a banner, what it sees, what it intends before each plan, one line per step with its outcome, notable observations, warnings and a closing verdict. While it is busy, an animated colour sprite is drawn beside a status line. At start-up it points file descriptors 1 and 2 at a debug file (`<run_dir>/console_debug.log` once the run directory exists), so PyBullet, PDDLStream and FastDownward output reaches files only. Events come from `run_logger.py`: ledger rows, the stdout tee and the run outcome. Layouts: the animated block from 48 columns and 12 rows, a one-line status in a narrower terminal, plain text when output is captured. While installed it leaves SIGINT at its default action, so Ctrl-C ends the process at once, even when it is stuck in C code. `set_task` lets another task phrase the narration (the Wumpus world, `wumpus/console_words.py`): its methods (`describe_step`, `intention`, `sprite_for`, `think_lines`, `step_end`, `summary_done`, `summary_failed`, `summary_stats`, `speech`) may answer with the words for that place, and a missing method or a `None` answer leaves the default words; boxels and tampura set none. The raw levels (`normal`, `quiet`, `verbose`) leave the terminal untouched | [Execution Pipeline](Execution_Pipeline) |
+| `console_art.py` | `SPRITES`, `PALETTE`, `ASCII_MAP` | Data only: 21 sprites (startup, think, move, carry, home, look, retract, pick, place, hide, stack, sense, observe, and eight for the Wumpus world: breeze, drive, fall, glitter, grab, look_down, stench, wumpus), the colour palette and ASCII stand-ins for locales without UTF-8. Generated by `tools/sprite_tool.py` from `tools/sprites/*.txt` | [Execution Pipeline](Execution_Pipeline) |
+| `console_audio.py` | `Audio`, `wanted` | Opt-in sound for the console: synthesized retro sci-fi music that follows what the robot does, and a few effects (including `death` and `gold` for the Wumpus world). The WAV files are played through Windows by `tools/console_speaker.ps1`. Off unless `SB_AUDIO` is `on`, `music` or `sfx`; `SB_VOICE=on` adds Windows' voice for the narration | [Execution Pipeline](Execution_Pipeline) |
 | `smart_filter.py` | `SmartConsoleFilter` | A stdout line filter with drop, dedupe, aggregate and transform rules. Imported by no module; `console_ui.py` serves the `smart` level | Source docstring |
 
 ### Evaluation (offline tools)
 
 | Module | Key Function | Purpose | Documented In |
 |--------|--------------|---------|---------------|
-| `eval_runner.py` | `iterate_matrix`, `cell_to_argv`, `aggregate` | Batch evaluation: matrix sweeps over scenes, goals, seeds and baselines, one `test_full_pipeline.py` subprocess per cell | [Evaluation Framework](Evaluation_Framework) |
+| `eval_runner.py` | `iterate_matrix`, `cell_to_argv`, `aggregate`, `run_cell`, `run_cell_counted` | Batch evaluation: matrix sweeps over scenes, goals, seeds and baselines, one `test_full_pipeline.py` subprocess per cell. A cell takes only the summary of a run directory that did not exist before its launch, and a summary whose `run_config` belongs to another cell is not banked. A cell the pre-flight rejects is recorded as `preflight_rejected`. Every row carries the fields of `world_counts.py` | [Evaluation Framework](Evaluation_Framework) |
 | `eval_plotter.py` | plot functions, `write_summary_table` | Reads `aggregated.csv`, writes figures and summary tables | [Evaluation Framework](Evaluation_Framework) |
 | `collect_eval_corpus.py` | `_probe_worker` | Builds the pre-vetted seed corpus `eval_corpus.json` | [Evaluation Framework](Evaluation_Framework) |
-| `.claude/skills/eval/SKILL.md` | the `/eval` skill | Seed-for-seed A/B evaluation of the current code against past git states. Its harness `tools/_eval_ab.py` is kept untracked on purpose and regenerated from the skill | [Evaluation Framework](Evaluation_Framework) |
 | `tools/episode_metrics.py` | CLI utility | Time and action metrics of pipeline runs side by side, read from each run's own records | Source docstring |
 | `tools/calibrate_debug_camera.py` | CLI utility | Recomputes the GUI debug-camera constants in `boxel_env.py` | [Scene Environment](Scene_Environment) |
 
@@ -335,34 +420,58 @@ The observers read state and write files or terminal lines. None of them feeds t
 
 | Module | Key Definitions | Purpose |
 |--------|-----------------|---------|
-| `tampura_bridge/run_bridge_on_finddice.py` | `main` | Arm O's driver. Seeds the RNGs like TAMPURA's `run_planner.py`, builds TAMPURA's environment, checks the loaded scene file against the pinned seed-to-scene map, registers the `boxel_episode` schema and runs TAMPURA's rollout with the bridge policy. Writes `bridge_episode.json` with an outcome that combines TAMPURA's reward, any error and the ledger gates, and two overview pictures of the final scene (`overview_final.png`, `overview_final_top.png`, with the target ringed; only when the eye images are wanted). Takes `--slip-fixes` and `--draw boxels` (the GUI also draws the boxels, lines only) beside the model switches. Installs the console at its top and ends through `console_ui.finish` |
+| `tampura_bridge/run_bridge_on_finddice.py` | `main` | Arm O's driver. Seeds the RNGs like TAMPURA's `run_planner.py`, builds TAMPURA's environment, checks the loaded scene file against the pinned seed-to-scene map, registers the `boxel_episode` schema and runs TAMPURA's rollout with the bridge policy. Writes `bridge_episode.json` with an outcome that combines TAMPURA's reward, any error and the ledger gates, and two overview pictures of the final scene (`overview_final.png`, `overview_final_top.png`, with the target ringed; only when the eye images are wanted). Takes `--slip-fixes`, `--draw` (`boxels`: the GUI also draws the boxels, lines only; `cameras`: the camera pictures of `camera_overlay.py`), `--world-counts` and `--corridor-test` beside the model switches. The record also carries the fields of `world_counts.py`. Installs the console at its top and ends through `console_ui.finish` |
 | `tampura_bridge/policy.py` | `make_execute_fn`, `register_schema`, `bridge_policy_class` | The policy and the `boxel_episode` schema. The episode sets up the run logger and ledger, applies the declared physics set-up, runs the env adapter and `main()`, and builds the terminal observation from physical readback |
 | `tampura_bridge/env_adapter.py` | `TampuraWorldEnv` | A `BoxelTestEnv` subclass over TAMPURA's executing world through the adopt-client path. Registers TAMPURA's bodies from its identity map and builds the plan twin in a fresh `DIRECT` client. Its object table carries no pose, and oracle calls raise |
 | `tampura_bridge/task_spec.py` | constants | The declared task knowledge for `find_dice`: target category, hollow categories and cavities, class sizes, masses and frictions, the camera, the workspace window, the home configuration |
 | `tampura_bridge/scoring.py` | `held_body`, `build_observation` | The terminal observation from physical readback: the body both finger pads hold, and the arm joints |
 | `tampura_bridge/gate_hooks.py` | `install`, `GateConfig`, `GateViolation` | Runtime gate hooks. They wrap the pybullet calls that write world state or read ground truth, the camera, the motor commands and the planner call. A violation increments a counter, writes a ledger row and raises |
 | `tampura_bridge/g13_runtime.py` | `check_arm_o`, `check_arm_t` | Per-run checks before TAMPURA's rollout: which schemas are registered, that no monkeypatch touches TAMPURA's classes, that loaded modules come from its checkout |
-| `tampura_bridge/timed_policy.py` | `TampuraPolicyTimed` | Arm T's policy: TAMPURA's own, with `get_action` timed into a side log |
-| `tampura_bridge/tests/` | pytest cases | The gate hooks, the scoring controls, the ledger reader, the checks of TAMPURA's code, the adopted episode and the `-Draw boxels` option |
+| `tampura_bridge/timed_policy.py` | `TampuraPolicyTimed` | Arm T's policy: TAMPURA's own, with `get_action` timed into a side log and one read of its final world after the rollout (`final_world.py`). `g13_runtime.py` accepts that one rollout body and no other |
+| `tampura_bridge/final_world.py` | `record_after_rollout`, `read_world`, `FILE`, `PAD_GAP_MAX_M` | The standard success test read from arm T's live world once per episode, after its rollout: the target body attached, both finger pads within 5 mm of it, the arm joints at home. Written to `final_world.json` with the raw gaps and joint readings. A failed read never raises: it is recorded in the file, and `tools/gen_scene_eval.py` then keeps the episode as a non-success. Evaluation only: nothing it reads reaches TAMPURA's policy, belief or history |
+| `tampura_bridge/camera_overlay.py` | `CameraObserver` | The observer behind `run tampura -Draw cameras`. It watches `pybullet.getCameraImage` and writes, per camera (`eye`, `wrist`), a picture (rgb, with depth and segmentation below) and a caption into a folder, which `tools/camera_view.ps1` shows in its own window; it also draws each camera's view volume as GUI debug lines. It renders nothing, asks the simulator nothing and adds no body, so the run is the same with and without it. It installs after the gate hooks and is removed before them, and an error in the observer turns it off with one warning and never reaches the run |
+| `tampura_bridge/tests/` | pytest cases | The gate hooks, the scoring controls, the ledger reader, the checks of TAMPURA's code, the adopted episode, the shadow table range, the final-world read, the rollout pin and the `-Draw` options |
 | `tools/bridge_gates.py` | `static`, `domain`, `ledger`, `tree`, `tdriver`, `all` | The gates that run outside the pipeline process: import-graph and source-scan checks (with the reviewed `tools/bridge_gates_allowlist.txt`), the domain and stream hash check, the run-ledger reader, the check of TAMPURA's trees, and the check that arm T's driver matches `run_planner.py`. `BRIDGE_SCENE_MANIFEST` adds the generated scenes' seeds to the scene map |
 | `tools/_bridge_campaign.py`, `tools/_bridge_report.py` | CLI utilities | The campaign harness (both arms, seeds 0 to 19, two repetitions, serial and interleaved per seed, one wall-clock cap per episode) and its report (paired table, McNemar and Fisher tests, Wilson intervals, anytime figure) |
 | `tools/run_tampura_timed.py`, `tools/tampura_sweep_cluster.py` | CLI utilities | Arm T's driver (TAMPURA's `run_planner.py` plus one import) and a headless multi-seed sweep of TAMPURA |
-| `tools/gen_find_dice_scenes.py`, `tools/gen_scene_eval.py` | CLI utilities | Scenes from TAMPURA's own generator (`tampura_bridge/gen_scenes/find_dice/`, seeds 100 to 139, with a manifest) and the evaluation of both arms on them |
-| `tools/slip_eval.py`, `tools/slip_check.sh` | CLI utilities | The die-slip fixes' evaluation (arm O alone, one arm per switch set) and the checks of one checkout |
-| `tools/draw_equiv_run.py`, `tools/draw_equiv_compare.py` | CLI utilities | The check that `-Draw boxels` changes nothing the run does or sees: a bridge run with every camera image hashed, and the record-for-record comparison of two such runs |
+| `tools/gen_find_dice_scenes.py`, `tools/gen_scene_eval.py` | CLI utilities | Scenes from TAMPURA's own generator (`tampura_bridge/gen_scenes/find_dice/`, seeds 100 to 139, with a manifest) and the evaluation of both arms on them. Success on both arms is the pipeline's own test: the target held between both finger pads, the arm at home; arm T's is read from `final_world.json`. An arm T episode whose final world could not be read stays in the denominator as a non-success and counts toward the stop rule. Every row carries the fields of `world_counts.py` and the memory readings of `tools/memwatch.py` |
+| `tools/slip_eval.py`, `tools/slip_check.sh` | CLI utilities | The die-slip fixes' evaluation (arm O alone, one arm per switch set; an arm name may carry a driver flag after `@`, `--scenes` runs each episode on its own generated scene, `--rotate` rotates the arm order by seed) and the checks of one checkout |
+| `tools/fd_defaults_table.py` | CLI utility | The table of the `find_dice` check of the candidate default switch sets, from the job folders of `tools/cluster/fd_defaults.sbatch`: success and no-plan counts, losses per carry (Fisher's exact test, Clopper-Pearson intervals), paired McNemar tests, planning and wall time. Standard library only; the shipped scenes and the generated scenes are never pooled |
+| `tools/cu_eval.py`, `tools/cluster/cu_t.py` | CLI utility, driver | TAMPURA on its own `class_uncertain` task, one process per episode: `cu_t.py` runs TAMPURA's `run_planner.py` as it is, in TAMPURA's own virtual environment, plus one read of its world after the rollout; `cu_eval.py` builds the scratch directory, runs the episodes of one job (`--seeds`, `--reps`, `--cap`) and counts the rows (`--report`) |
+| `tools/memwatch.py` | Library | Memory readings and limits for the evaluation harnesses: `/proc` readers and the per-episode `mem` fields (MemAvailable at start, end and minimum, peak resident set, children high-water mark, leftover processes), with a low-memory stop. Standard library only |
+| `tools/p6_slots.py`, `tools/p6_report.py`, `tools/p6_smoke_check.py`, `tools/p6_merge_scenes.py`, `tools/cluster/p6_run.py` | CLI utilities | The tabletop benchmark of the current code against the thesis commit: the seed slots (`p6_slots.py`), one slot run through each arm's own `eval_runner.py` (`p6_run.py`), the verdict of the smoke cells (`p6_smoke_check.py`), the report over the job folders (`p6_report.py`) and the merge of freshly generated `find_dice` scenes into the scene folder and its manifest (`p6_merge_scenes.py`) |
+| `tools/p6_view.py`, `tools/p6_view.ps1` | CLI utility, PowerShell wrapper | Prints the commands for watching the arms of a comparison in the GUI; it opens no window and starts no episode |
+| `tools/draw_equiv_run.py`, `tools/draw_equiv_compare.py` | CLI utilities | The check that `-Draw` changes nothing the run does or sees: a bridge run with every camera image hashed, and the record-for-record comparison of two such runs |
 | `tools/gen_bridge_domain.py` | CLI utility | Writes `pddl/domain_pddlstream_m8.pddl` from the live domain and M8's delta (`--check` reports a stale file) |
-| `tools/cluster/` | Slurm scripts | Jobs for the chair's cluster: setup of both arms, the bridge run, the campaign, acceptance runs, the slip and generated-scene evaluations. `push_snapshot.ps1` uploads one commit as an immutable `git archive` snapshot; `prune_work.sh` keeps the cluster data under a size cap |
+| `tools/cluster/` | Slurm scripts | Jobs for a Slurm cluster: setup of both arms, the bridge run, the campaign, acceptance runs, the slip and generated-scene evaluations, the timing check of the final-world read (`bf70_timing.sbatch`), the default-switch check on `find_dice` (`fd_defaults.sbatch`), TAMPURA on `class_uncertain` (`cu_eval.sbatch`) and the tabletop benchmark with its scene generation (`p6_tabletop.sbatch`, `p6_gen_scenes.sbatch`). `rusage_run.py` runs one command and records its wall time, CPU time, peak memory and file reads. `push_snapshot.ps1` uploads one commit as an immutable `git archive` snapshot; `prune_work.sh` keeps the cluster data under a size cap |
+
+### Wumpus World
+
+`wumpus/` holds a 3-D Wumpus world: a PyBullet grid of cells with pits, wumpuses and a gold bar, a mobile Panda with a head camera, a controller that explores it and the episode runner. The world's hidden state is read only by the harness; a controller gets an env without `truth()`. [Wumpus World](Wumpus_World) describes the package in full.
+
+| Module | Key Definitions | Purpose |
+|--------|-----------------|---------|
+| `wumpus/world.py` | `WumpusWorld`, `cell_name`, `cell_ij`, `parse_hidden_file` | The world as data: size, start, wumpuses, pits, gold and the percept rule (`stench`, `breeze`, `glitter`). Cells are named `p<i>-<j>`. `from_hidden` reads LW1's hidden-state literals, `random` is a seeded generator with LW1's counts by board size |
+| `wumpus/env.py` | `WumpusEnv` | The PyBullet scene and the robot: a holonomic chassis driven kinematically in 2.5 cm steps, the Panda on top, a head camera looking straight down. `perceive`, `move`, `grab` and `show_knowledge`; it also records drops and collisions |
+| `wumpus/incidents.py` | `fields`, `record`, `line` | The drop and collision fields of a Wumpus episode record (the fields of `world_counts.py`), detected inside `WumpusEnv` without changing an action, a pose or a simulation step |
+| `wumpus/knowledge.py` | `entry`, `normalize`, `tile_state`, `label` | What a controller knows about each cell (`yes`, `no`, `maybe` for wumpus, pit and gold, and `visited`), in one controller-neutral form, and how the GUI paints it |
+| `wumpus/explore.py` | `run_explore` | The explore test controller: propositional knowledge from `perceive()` alone, goes to the nearest unvisited safe cell, grabs on glitter, stops when no safe unvisited cell is left |
+| `wumpus/lw1_driver.py`, `wumpus/lw1_exec.py`, `wumpus/lw1_problem.py` | `run_lw1`, `execute`, `write_problem` | LW1 (Bonet and Geffner) drives the robot. Each action LW1 executes is run by the robot (drive, camera, perception, grasp) and its observation goes back to LW1; the problem is written from the registry and LW1 never reads the hidden state |
+| `wumpus/trace.py`, `wumpus/replay.py` | `first_divergence`, `replay` | Traces of an episode in LW1's terms, and the replay of an LW1 execution on the robot with the observations compared step by step |
+| `wumpus/narrate.py`, `wumpus/console_words.py`, `wumpus/narrate_demo.py` | `begin`, `plan`, `percept`, `WumpusTask` | What a controller tells the run ledger and the curated console, the words, drawings and sounds of this world, and a console demo without PyBullet |
+| `wumpus/paint_render.py` | `PaintedEnv` | Off-screen pictures of the knowledge painter, for runs without a window |
+| `wumpus/run_wumpus.py` | `main` | One episode: `--size`, `--seed`, `--controller explore\|lw1`, `--source hidden\|random`, `--vis`, `--save-dir`. Writes `episode.json` with every step, the outcome and the fields of `wumpus/incidents.py` |
 
 ### Launcher and Run Tools
 
 | File | Purpose |
 |------|---------|
-| `run.ps1` | One-word launcher in PowerShell, starting the run in WSL. `run tampura` runs the bridge episode on `find_dice` in the GUI (seed 0); `run boxels` runs the pipeline's own `random-pairs` holding scene with the same console and planner. Options include `-Seed` (one seed or a list, run in sequence), `-Headless`, `-Gen` (a scene from TAMPURA's generator), `-Draw boxels`, `-Scene`, `-Goal`, `-Occluders`, `-Off` (M8 to M10 and the aperture rule off), `-Squeeze`, `-Screenshots`, `-Music`, `-Sfx`, `-Voice`, `-Args` and `-DryRun`. `run ps` lists and `run kill` ends pipeline processes. It refuses to start while another pipeline run is going, because two runs race on PDDLStream's `temp/` directory. It runs the pipeline as a child process and ends it when the GUI window is closed; Ctrl-C ends it at once through the console's SIGINT handling. Two pointer scripts in `~/.local/bin` (`run`, `boxels`) call it from any directory |
-| `tools/run_procs.sh` | `list`, `kill` and `kill-mine` for pipeline processes (the pipeline, the bridge driver, arm T's runner and the draw-equivalence harness), behind `run ps` and `run kill`. A process whose GUI window was closed spins in PyBullet's client at full CPU; `list` flags it as `window closed` |
+| `run.ps1` | One-word launcher in PowerShell, starting the run in WSL. `run tampura` runs the bridge episode on `find_dice` in the GUI (seed 0); `run boxels` runs the pipeline's own `random-pairs` holding scene with the same console and planner; `run wumpus` runs the 3-D Wumpus world with the explore controller (`-Size`, default 5). Options include `-Seed` (one seed or a list, run in sequence), `-Headless`, `-Gen` (a scene from TAMPURA's generator), `-Draw` (`boxels`, `cameras` or both, for `run tampura`; `cameras` opens the window of `tools/camera_view.ps1`), `-Scene`, `-Goal`, `-Occluders`, `-Off` (M8 to M10 and the aperture rule off), `-Squeeze`, `-Screenshots`, `-Music`, `-Sfx`, `-Voice`, `-Args` and `-DryRun`. `run ps` lists the pipeline processes and the jobs holding the pipeline lock, and `run kill` ends the ones `run` started. Every run takes that lock (a `flock` in WSL) and waits while another episode holds it, because two runs race on PDDLStream's `temp/` directory; it refuses to start while a run that `run` started is still going. It runs the pipeline as a child process and ends it when the GUI window is closed; Ctrl-C ends it at once through the console's SIGINT handling. Two pointer scripts in `~/.local/bin` (`run`, `boxels`) call it from any directory |
+| `tools/run_procs.sh` | `list`, `busy`, `ps`, `kill` and `kill-mine` for pipeline processes (the pipeline, the bridge driver, arm T's runner, the Wumpus runner and the draw-equivalence harness), behind `run ps`, the launcher's refusal and `run kill`. A process whose GUI window was closed spins in PyBullet's client at full CPU; `list` flags it as `window closed` |
 | `tools/watch.ps1`, `tools/watch_carry.ps1` | Watch a `find_dice` seed (or the pipeline's own scene with `-Ours`) in the GUI (`-ReturnHome` turns the over-region fold off, `-Before` also drops the search settings, for A/B watching), and watch a pinched body carried home with the hold detector's verdict beside its true position |
-| `tools/track_worktree.ps1`, `tools/slip_worktree.ps1` | A sibling worktree and branch for one development track (`track/<name>`, cut from a stable base tag) or for one die-slip fix (`slip/<name>`); `-Remove` removes the worktree and keeps the branch, `-List` lists them. The checkout is made with `core.autocrlf` off, and `.gitattributes` keeps `*.sh` and `*.sbatch` at LF in every checkout |
+| `tools/camera_view.ps1` | The window of `run tampura -Draw cameras`: it reads the folder that `tampura_bridge/camera_overlay.py` writes and shows what each of our cameras saw at its latest render (rgb, depth, segmentation), live. It only reads, runs at low priority and closes 20 s after the run has ended |
 | `tools/console_speaker.ps1` | The Windows side of the console's sound: loops the music, plays the effects and speaks on request |
-| `tools/sprite_tool.py`, `tools/sprites/` | The sprite sources (one text file per sprite) and the tool that validates a sprite and assembles `console_art.py` |
+| `tools/sprite_tool.py`, `tools/sprites/` | The sprite sources (21 text files, one per sprite) and the tool that validates a sprite and assembles `console_art.py` |
 | `tools/make_icon.py` | Draws the launcher's desktop icon (`tools/boxels.ico`, `tools/boxels_icon.png`) |
 | `tools/eye.py` | Queries a run's `eye.jsonl` by snapshot index, plan, simulation step, time or tag, and re-renders the snapshot with its ASCII camera view and the planner's init facts |
 | `tools/prune_runs.ps1`, `tools/prune_runs.py`, `tools/prune_screenshots.ps1` | Retention. Run directories are compacted after a day and deleted after two weeks, and simulation screenshots are deleted after a week; both run daily as scheduled tasks. A run directory that holds a git-tracked file is never touched. `prune_runs.py` keeps the newest runs per week |
@@ -376,7 +485,7 @@ The observers read state and write files or terminal lines. None of them feeds t
 | `pddl/domain_pddlstream_m8.pddl` | Generated by `tools/gen_bridge_domain.py` from the file above plus M8's delta: `sense` takes a view configuration, `pick`, `place`, `place_hiding` and `stack` require `obj_pose_known`, plus an `observe` action. Do not edit | [PDDL Domain Reference](PDDL_Domain_Reference) |
 | `pddl/stream.pddl` | Stream declarations: `sample-grasp`, `plan-motion`, `compute-kin`, `compute-stack-kin`. Every run reads this file | [PDDL Domain Reference](PDDL_Domain_Reference) |
 | `pddl/domain_find_dice.pddl`, `pddl/domain_find_dice_streamful.pddl` | Domain variants written for the archived first `find_dice` bridge (`archive/tampura_bridge_v1/`). No live code loads them | Source headers |
-| `problem_debug.pddl` | Debug export of the static init state. The pipeline writes it to the run directory (copied as `problem_initial.pddl`); the default path `pddl/problem_debug.pddl` is git-ignored | [Planning System](Planning_System) |
+| `problem_debug.pddl` | Not in the repository: generated at run time. Debug export of the static init state, written to the run directory (the temp directory without a run logger) and copied there as `problem_initial.pddl`. The default path of `export_problem_pddl`, `pddl/problem_debug.pddl`, is git-ignored | [Planning System](Planning_System) |
 
 ### Data and Documentation Files
 
@@ -389,10 +498,12 @@ The observers read state and write files or terminal lines. None of them feeds t
 | `PAPER_AUDIT.txt` | The live audit: open workstreams, the project primer, policy, and the bridge plan with its numbered decision and fix records |
 | `EVAL_SUMMARY.md` | Narrative and plot catalogue of the `sweep_anytime` evaluation |
 | `README.md` | Quick start and command-line flags |
+| `.gitattributes` | Keeps `*.sh` and `*.sbatch` at LF in every checkout, because they run under WSL bash and on the cluster |
+| `report/` | The LaTeX sources of the internal report "Semantic Boxels Since the Thesis": `main.tex` (the full report, with `chapters/` and `resources/`), `short.tex` (the short version, with its figures from `figures/short_figures.py` and `figures/short/`), the built `main.pdf` and `short.pdf`, and `versions/` with the PDFs of earlier issues. It is built with lualatex through `report/.latexmkrc` and uses the fonts of `thesis/fonts/` |
 
 ### Run Directory
 
-Every run writes a directory `logs/run_<timestamp>/` (git-ignored). Bridge runs write their run directory under `ours/` in TAMPURA's save directory, next to `bridge_episode.json`.
+Every run writes a directory `logs/run_<timestamp>/` (git-ignored). Bridge runs write their run directory under `ours/` in TAMPURA's save directory, next to `bridge_episode.json`. A Wumpus episode writes `episode.json` into its `--save-dir`.
 
 | File | Written by | Content |
 |------|-----------|---------|
@@ -402,6 +513,7 @@ Every run writes a directory `logs/run_<timestamp>/` (git-ignored). Bridge runs 
 | `timing_summary.json` | `report_run_outcome` | Outcome, exit reason, plan counts and times, boxel and init-fact counts, integrity events |
 | `boxel_data.json`, `problem_debug.pddl`, `problem_initial.pddl` | `boxel_data.py`, `pddlstream_planner.py`; `RunLogger.save_artefact` copies | The initial registry and the static init state of the first problem |
 | `telemetry.log`, `telemetry.jsonl` | `telemetry.py` | The frame-level world telemetry |
+| `world_counts.json` | `telemetry.py` | The run's drop and collision events, rewritten at every counted event so that a run ended at its wall-clock cap keeps its counts. Written by the recorder and by the counts mode; in counts mode it is the only telemetry file |
 | `eye.log`, `eye.jsonl` | `world_eye.py` | The world-eye snapshots (with `eye_<k>_camera.png` and `eye_<k>_gui.png` only under `--save-screenshots on`) |
 
 ### Archive
@@ -433,6 +545,7 @@ Semantic_Boxels/                    # Main code repository
 ├── uniform_grid.py                 # Uniform-grid baseline
 ├── reboxelize.py                   # Between-replan free-space refresh
 ├── visualization.py                # PyBullet debug drawing
+├── boxel_viewer.html, boxel-viewer.ps1   # Browser viewer of boxel_data.json (the script serves the folder)
 ├── streams.py                      # PDDLStream streams; RobotConfig, Trajectory, Grasp
 ├── robot_utils.py                  # Panda model, IK, collision, gripper, RenderingLock
 ├── pose_belief.py                  # Pose belief of M8/M9, the model-tweak switches
@@ -442,17 +555,18 @@ Semantic_Boxels/                    # Main code repository
 ├── belief.py                       # BeliefState
 ├── execution.py                    # Action primitives, sensing, world-integrity monitor
 ├── run_logger.py                   # Run directory, CLI parser, run ledger, run reporting
-├── telemetry.py                    # Frame-level world telemetry (observer)
+├── telemetry.py                    # Frame-level world telemetry (observer), counts mode
+├── world_counts.py                 # Drop and collision fields of every episode record
 ├── world_eye.py                    # World/belief/camera snapshots (observer)
 ├── console_ui.py                   # Curated terminal UI (smart log level)
-├── console_art.py                  # Console sprites (generated)
+├── console_art.py                  # Console sprites (generated, 21)
 ├── console_audio.py                # Console sound (opt-in)
 ├── smart_filter.py                 # Stdout line filter, imported by no module
 ├── test_full_pipeline.py           # Main entry point: planning + execution loop
 ├── eval_runner.py                  # Evaluation matrix sweep runner
 ├── eval_plotter.py                 # Evaluation figure / summary-table generator
 ├── collect_eval_corpus.py          # Pre-vetted seed corpus collector
-├── run.ps1                         # One-word launcher (PowerShell, starts the run in WSL)
+├── run.ps1                         # One-word launcher: run tampura / boxels / wumpus (PowerShell, starts the run in WSL)
 ├── eval_corpus.json                # Pre-vetted seed corpus (192 seeds)
 ├── eval_corpus_2026-05-15.json     # The corpus of 2026-05-15 (202 seeds)
 ├── requirements.txt
@@ -475,10 +589,30 @@ Semantic_Boxels/                    # Main code repository
 │   ├── g13_runtime.py              # Per-run checks of TAMPURA's code
 │   ├── gen_scenes/find_dice/       # Scenes from TAMPURA's generator (seeds 100 to 139) and manifest.json
 │   ├── timed_policy.py             # Arm T's timed policy
+│   ├── final_world.py              # Arm T's final world read for the standard success test
+│   ├── camera_overlay.py           # -Draw cameras: pictures of what each camera saw
 │   └── tests/                      # pytest cases for the gates and the adopted episode
 ├── slip_fixes.py                   # Switch registry of the die-slip fixes (--slip-fixes)
+├── wumpus/                         # The 3-D Wumpus world (see Wumpus World)
+│   ├── __init__.py
+│   ├── world.py                    # Hidden state and percept rule
+│   ├── env.py                      # PyBullet env: mobile Panda, head camera
+│   ├── incidents.py                # Drops and collisions of an episode
+│   ├── knowledge.py                # What a controller knows per cell, and its painting
+│   ├── explore.py                  # Explore test controller
+│   ├── lw1_driver.py               # LW1 drives the robot
+│   ├── lw1_exec.py                 # LW1 actions executed by the robot
+│   ├── lw1_problem.py              # LW1 problem written from the registry
+│   ├── trace.py                    # Episode traces in LW1 terms
+│   ├── replay.py                   # Replay of an LW1 execution on the robot
+│   ├── narrate.py                  # What a controller tells the ledger and console
+│   ├── console_words.py            # Console words, drawings and sounds of this world
+│   ├── narrate_demo.py             # Console demo without PyBullet
+│   ├── paint_render.py             # Off-screen pictures of the knowledge painter
+│   └── run_wumpus.py               # One episode (--controller explore | lw1)
 ├── tests/                          # pytest cases: pose belief and writers, M8 observe, M9 grasp, the slip fixes, the launchers, the draw tools,
-│                                   #   the kin stream's contact pose, sense over a region, eye images, ...
+│                                   #   the kin stream's contact pose, sense over a region, eye images, world counts, the Wumpus world,
+│                                   #   the camera overlay, the evaluation tools, ...
 ├── tools/
 │   ├── bridge_gates.py             # The bridge's gates (static, domain, ledger, tree, T driver)
 │   ├── bridge_gates_allowlist.txt  # Reviewed allowlist for the static gates
@@ -487,25 +621,30 @@ Semantic_Boxels/                    # Main code repository
 │   ├── run_tampura_timed.py        # Arm T driver
 │   ├── tampura_sweep_cluster.py    # Headless multi-seed sweep of TAMPURA
 │   ├── gen_bridge_domain.py        # Writes pddl/domain_pddlstream_m8.pddl
-│   ├── cluster/                    # Slurm scripts, snapshot upload, cluster data cap
+│   ├── cluster/                    # Slurm scripts, snapshot upload, cluster data cap, rusage_run.py, cu_t.py, p6_run.py
 │   ├── slip_eval.py, slip_check.sh # Die-slip fixes: evaluation and per-checkout checks
+│   ├── fd_defaults_table.py        # Table of the find_dice check of the candidate defaults
+│   ├── cu_eval.py                  # TAMPURA on its class_uncertain task (arm T)
+│   ├── memwatch.py                 # Memory readings and limits for the harnesses
+│   ├── p6_slots.py, p6_report.py, p6_smoke_check.py, p6_merge_scenes.py   # Tabletop benchmark: slots, report, smoke, scene merge
+│   ├── p6_view.py, p6_view.ps1     # Prints the GUI commands for watching a comparison
+│   ├── camera_view.ps1             # Window of run tampura -Draw cameras
 │   ├── gen_find_dice_scenes.py     # Scenes from TAMPURA's generator
 │   ├── gen_scene_eval.py           # Both arms on those scenes
 │   ├── draw_equiv_run.py, draw_equiv_compare.py   # Check that -Draw changes nothing
-│   ├── track_worktree.ps1, slip_worktree.ps1      # Worktrees for tracks and fixes
 │   ├── episode_metrics.py          # Time and action metrics of runs
 │   ├── eye.py                      # Query a run's eye.jsonl snapshots
 │   ├── calibrate_debug_camera.py   # Recomputes the GUI debug-camera constants
 │   ├── watch.ps1, watch_carry.ps1  # Watch a run, or a carry, in the GUI
 │   ├── run_procs.sh                # List / end pipeline processes (run ps, run kill)
 │   ├── console_speaker.ps1         # Windows side of the console's sound
-│   ├── sprite_tool.py, sprites/    # Console sprite sources and assembler
+│   ├── sprite_tool.py, sprites/    # Console sprite sources (21) and assembler
 │   ├── make_icon.py                # Desktop icon (boxels.ico, boxels_icon.png)
 │   ├── prune_runs.ps1, prune_runs.py, prune_screenshots.ps1   # Run-data retention
 │   └── ...                         # Probes, smoke tests, thesis-figure renderers
 ├── scripts/                        # _run_in_wsl.sh and one-off sweep-analysis scripts
 ├── thesis/                         # Thesis sources (main.tex, chapters/) and talk slides
-├── .claude/skills/eval/SKILL.md    # The /eval skill (A/B between git states)
+├── report/                         # Internal report sources (main.tex, short.tex, chapters/, figures/, versions/)
 ├── logs/                           # Auto-generated per-run directories (git-ignored)
 │   └── run_<timestamp>/
 ├── eval_results/                   # Evaluation sweep outputs
