@@ -14,6 +14,7 @@ The scene environment module (`boxel_env.py`) builds and runs the PyBullet simul
 | `world_eye.py` | Text snapshots of the world, the belief and the camera view; the optional camera PNGs. |
 | `observe_views.py`, `robot_utils.py` | The wrist camera and the observation configurations of the M8 model tweak (pose-gated pick, view-clear sense configurations and the wrist-camera `observe` action; `--m8`, on by default). |
 | `tampura_bridge/env_adapter.py`, `tampura_bridge/task_spec.py` | `TampuraWorldEnv`, the adopted find_dice world, and the task inputs the bridge declares for it. |
+| `tampura_bridge/camera_overlay.py`, `tools/camera_view.ps1` | The camera window of `run tampura -Draw cameras` (see Camera Images and the World Eye). |
 | `tools/calibrate_debug_camera.py` | Recomputes the GUI debug-camera constants. |
 
 ---
@@ -284,7 +285,7 @@ The `tampura_bridge/` package runs the pipeline inside TAMPURA's find_dice task.
 
 ### The Scenes
 
-A find_dice scene has one die and one or more upside-down YCB cups (`a_cups_ud` to `e_cups_ud`) on a table whose top is at z = 0, at x in [0.3, 0.7] and y in [-0.4, 0.4]. The die sits under one of the cups in every layout. TAMPURA ships exactly three scene files. After the global seed is set it picks one with `random.choice` over the listing of its `problems/` directory, so the scene depends on the seed and on the order in which the file system lists that directory.
+A find_dice scene has one die and one or more upside-down YCB cups (`a_cups_ud` to `e_cups_ud`) on a table whose top is at z = 0. Their generator samples the cup centres at x in [0.3, 0.7] and y in [-0.4, 0.4] and puts the die at a cup's pose (`PAPER_AUDIT.txt`, BF#64, citing `env_generator.py`); the repository's code reads no such extents, only the shortened table of `get_shortened_table_dims` (see What the Adapter Declares). The die sits under one of the cups in every layout. TAMPURA ships exactly three scene files. After the global seed is set it picks one with `random.choice` over the listing of its `problems/` directory, so the scene depends on the seed and on the order in which the file system lists that directory.
 
 | Scene file id | Contents | Die | Campaign seeds that load it |
 |---------------|----------|-----|-----------------------------|
@@ -298,7 +299,7 @@ The driver learns the scene from the one log line TAMPURA writes when it loads i
 
 ### Generated Scenes
 
-TAMPURA's own generator, `tampura_environments/find_dice/env_generator.py`, makes further scenes. `tools/gen_find_dice_scenes.py` runs it unmodified as a script in a scratch working directory, with `random` and `numpy.random` seeded with the scene's seed, so scene `s` is the first scene their generator accepts after `random.seed(s)`; it never writes into their tree. Every seed's first accepted scene is kept, none is filtered or replaced, and a seed whose generator produces nothing within the timeout is listed as such. `tampura_bridge/gen_scenes/find_dice/` holds 40 scenes, seeds 100 to 139 (`find_dice_gen_s<seed>.json`), and `manifest.json`, which lists the generator's path, sha256 and TAMPURA commit and, per seed, the scene file with its sha256, the categories and the generation time.
+TAMPURA's own generator, `tampura_environments/find_dice/env_generator.py` (a file of TAMPURA's package, not of this repository), makes further scenes. `tools/gen_find_dice_scenes.py` runs it unmodified as a script in a scratch working directory, with `random` and `numpy.random` seeded with the scene's seed, so scene `s` is the first scene their generator accepts after `random.seed(s)`; it never writes into their tree. Every seed's first accepted scene is kept, none is filtered or replaced, and a seed whose generator produces nothing within the timeout is listed as such. `tampura_bridge/gen_scenes/find_dice/` holds 40 scenes, seeds 100 to 139 (`find_dice_gen_s<seed>.json`), and `manifest.json`, which lists the generator's path, sha256 and TAMPURA commit and, per seed, the scene file with its sha256, the categories and the generation time.
 
 Their loader picks a random file of `tampura_environments/find_dice/problems` under the working directory, so an episode on a generated scene starts in a directory that holds only that scene and a link to their `env_configs/`; `run tampura -Seed N -Gen` and `tools/gen_scene_eval.py` both do this. The global seed of such an episode is the scene's seed. Gate G19 pins these seeds through the manifest: when the environment variable `BRIDGE_SCENE_MANIFEST` names it, `tools/bridge_gates.py` (`merge_scene_manifest`) adds its seeds to `SCENE_MAP`, and refuses a manifest that re-pins one of the campaign's twenty seeds.
 
@@ -309,7 +310,8 @@ Their loader picks a random file of `tampura_environments/find_dice/problems` un
 | Input | Value |
 |-------|-------|
 | Scene camera (the eye) | The view of TAMPURA's wrist camera at its home arm position (`DEFAULT_ARM_POS`): position `(0.179, 0.049, 0.588)`, looking forward and 51.5 degrees down (look-at point `(3.286, -0.170, -3.323)`), up +z, 640 x 480, vertical field of view 49.13 degrees (2 atan(240/525)), near 0.02 m, far 5.0 m. Rendered with our TinyRenderer path. |
-| Workspace window | X in [0.35, 0.74], Y in [-0.28, 0.34] (`WINDOW_X`, `WINDOW_Y`; marked provisional in `task_spec.py`). It plays the role of `table_x_range`, `table_y_range` and the safe window: it bounds free space, placement and the shadow clip. |
+| Workspace window | X in [0.35, 0.74], Y in [-0.28, 0.34] (`WINDOW_X`, `WINDOW_Y`; marked provisional in `task_spec.py`). It plays the role of the safe window (`_SAFE_TABLE_X_RANGE`, `_SAFE_TABLE_Y_RANGE`): it bounds free space and placement. |
+| Shadow table | `table_x_range` and `table_y_range` hold TAMPURA's shortened table (x 0.10 to 0.85, y -0.61 to 0.61, as `tools/_probe_b1p2_tampura.py` records it), read from `get_shortened_table_dims` in `tampura_environments/panda_utils/panda_env_utils.py` by `shadow_table_ranges()` in `env_adapter.py`. The shadow caster clips to it, as in our scenes it clips to the logical table while free space keeps the safe window. A cup that TAMPURA's generator places outside the window therefore still casts a shadow. |
 | Table top | z = 0 (`TABLE_TOP_Z`). |
 | Object sizes | `ObjectInfo.size` holds the class size, not an instance's: die about 17.6 x 17.3 x 17.8 mm, cups 57.6 to 76.7 mm wide and 62.5 to 71.9 mm tall (`CLASS_EXTENTS`). |
 | Roles | The category `dice` is the target; every cup category is an occluder. Symbols are the category name when it occurs once in the scene, else `<category>_<k>` in scene order. |
@@ -347,6 +349,8 @@ The camera parameters drive:
 - `oracle_detect_objects()`, whose 8 corner rays start at the camera position;
 - sensing: `execution.sense_shadow_from_render()` and the blocker census `execution.compute_shadow_blockers()` classify the shared sense grid against a render of this camera, and the render's matrices define the viewpoint.
 
+Shadows, sensing and detection are computed from this camera and the wrist camera only. The GUI's own view is for the user: the debug camera is read only by `world_eye.py`, to save `eye_<k>_gui.png`, and the hardware-OpenGL renders that keep the ExampleBrowser panes fresh draw this camera's view and are ignored by detection. Nothing rendered for the GUI reaches perception, the shadows or the planner.
+
 The arm can hide parts of the scene from this camera. M8 therefore judges a candidate sense configuration by rendering the plan twin from the eye: the configuration can serve a region only if the robot hides at most 5 % of every sense slice of it. With M8 on and `--sense-over-region on` (the default), a region is sensed from the target's pick configuration over it when the arm there keeps out of the view, and the pick follows from there.
 
 ### GUI Debug Camera
@@ -365,6 +369,8 @@ The `observe` action uses it, and the plan twin renders it to decide which look 
 
 - `eye.log` (readable) and `eye.jsonl` (for tooling): each object's true pose next to the believed one, the error in millimeters, the body that hides it from the camera, the shadow fragments, the belief, the planner's init facts, and an ASCII picture of the camera's segmentation mask. `tools/eye.py` lists the snapshots and re-renders one by index, plan, simulation step, wall time or tag.
 - `eye_<k>_camera.png` (what the robot's camera sees) and, under the GUI, `eye_<k>_gui.png` (what the user sees). These are written only with `--save-screenshots on`, and a run with `BOXEL_EYE_IMAGES=0` in its environment (the cluster job scripts set it) never writes them. When images are off, no render is made only for an image, and `eye.jsonl` records `"images": []`.
+
+**Camera window (`run tampura -Draw cameras`).** `tampura_bridge/camera_overlay.py` observes the TinyRenderer renders on the executing client and writes, per camera, `<camera>.png` (the RGB image, with the depth and segmentation images below it at half size) and `<camera>.json` (render count, plan, step, clock) into the run's `cameras` folder. `eye` is the render with the declared eye's matrices, `wrist` every other render on the executing client; the plan twin's test renders are not shown. `tools/camera_view.ps1` is a separate window that polls the folder and shows the latest pictures; the GUI also draws each camera's view volume as debug lines. The observer reads the render's result and nothing else: it creates, moves and steps no body and draws no random number, so a run with it and a run without it perceive and do the same. It is ignored without the GUI (`--vis 1`).
 
 Ground truth is read in this module for logging only; nothing in it feeds the registry, the belief or the planner. `tools/prune_screenshots.ps1` deletes sim screenshots older than seven days (a dry run unless `-Apply`).
 
@@ -450,6 +456,6 @@ The result is a `List[BoxelData]` (object and shadow boxels) consumed by free-sp
 
 ---
 
-*This page describes the code as committed on 2026-11-08 (commit `048db1e`).*
+*This page describes the code as committed (commit `3dd7955`).*
 
 [Back to Home](Home)
