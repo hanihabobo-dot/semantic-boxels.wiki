@@ -13,7 +13,7 @@ This page documents the data structures used throughout the Semantic Boxels syst
 | Planning | `RobotConfig`, `Trajectory`, `Grasp` | `streams.py` |
 | Execution | `PickResult`, `ActionResult`, `RobotModel` | `execution.py`, `robot_utils.py` |
 | Belief | `BeliefState`, the pose belief carried on `BoxelData` | `belief.py`, `pose_belief.py` |
-| Run records | ledger rows, world-eye records, `EpisodeConfig` | `run_logger.py`, `world_eye.py`, `tampura_bridge/policy.py` |
+| Run records | ledger rows, world-eye records, world counts, `EpisodeConfig` | `run_logger.py`, `world_eye.py`, `world_counts.py`, `tampura_bridge/policy.py` |
 
 > **Note on `BoxelData`.** `boxel_data.BoxelData` is the single boxel representation everywhere, including the stateless geometry producers (`ShadowCalculator`, `FreeSpaceGenerator`, `CellMerger`, `UniformGridGenerator`). Perception output is a `List[BoxelData]`, and `boxel_types.py` defines no boxel class.
 
@@ -392,7 +392,7 @@ The belief state is the bridge between execution and replanning. The replan loop
 
 The pose belief says how well the position of an OBJECT boxel is known, in the six pose-belief attributes of `BoxelData`. With M8 on, the planner commits to a pick only when `pose_radius` is within the commit margin (the init fact `obj_pose_known`); otherwise it must observe first. Both sides come from the belief, never from the simulator.
 
-**Setting the radius.** A complete detection (`execution.detection_complete`: at least 6 pixels, the 3 x 3 x 3 lattice of the box all in view, no lattice point hidden by the robot or another registered body) sets `pose_radius` to the sum of three terms: `DETECTION_PIXEL_NOISE_PX` (1 px) times the larger world displacement of one pixel step along the pinch axis and across it; the camera's yaw noise times the larger xy half-extent; and a completion term, zero when the rectangle fit holds, else half the largest difference between the sorted side lengths of the completed footprint and the tracked rigid extents. `YAW_NOISE` is 9.475 degrees for the eye and 0.202 degrees for the wrist camera, and a fitted yaw below its camera's noise is stored as 0. A partial detection leaves the radius unchanged, except at an object's first registration, where it adds half the completion the footprint received to the formula.
+**Setting the radius.** A complete detection (`execution.detection_complete`: at least 6 pixels, the 3 x 3 x 3 lattice of the box all in view, no lattice point hidden by the robot or another registered body) sets `pose_radius` to the sum of three terms: `DETECTION_PIXEL_NOISE_PX` (1 px) times the larger world displacement of one pixel step along the pinch axis and across it; the camera's yaw noise times the larger xy half-extent; and a completion term, zero when the rectangle fit holds, else half the largest difference between the sorted side lengths of the completed footprint and the tracked rigid extents. `YAW_NOISE` is 9.475 degrees for the eye and 0.202 degrees for the wrist camera, and a fitted yaw below its camera's noise is stored as 0. A partial detection leaves the radius unchanged, except at an object's first registration, where it adds half the completion the footprint received to the formula. The slip fix `pose_radius_keep` (on by default) then caps a later radius at the radius of the detection that set the current bound plus the centre shift since: see [Execution Pipeline](Execution_Pipeline).
 
 **Commit margin.** The smallest pose error a top-down pinch tolerates over the grasp families `sample_grasp` offers for the believed extents: per family `min(gripper_half_open - pinch_half - 2 mm, 0.5 * perp_half)`, with `gripper_half_open` the finger limit (0.04 m). With M9 on and a valid fit the families and spans come from the fitted rectangle.
 
@@ -417,7 +417,7 @@ With all four off, `record_detection` and `mark_pose_commanded` write nothing, a
 
 ## Run Records
 
-A run writes structured records into its run directory (`logs/run_<stamp>/`) next to the human-readable log. This section documents the two record streams that tools read, and the bridge's episode configuration. The run directory also holds `console_debug.log` (the raw stdout and stderr of the whole process at `--log-level smart`), `telemetry.jsonl` (frame-level poses, velocities and contacts of every body; on by default for headless runs), `boxel_data.json` (the registry as `BoxelRegistry.to_dict()` writes it after the first observation) and `timing_summary.json`, which [Evaluation Framework](Evaluation_Framework) describes.
+A run writes structured records into its run directory (`logs/run_<stamp>/`) next to the human-readable log. This section documents the two record streams that tools read, the run's world counts, and the bridge's episode configuration. The run directory also holds `console_debug.log` (the raw stdout and stderr of the whole process at `--log-level smart`), `telemetry.jsonl` (frame-level poses, velocities and contacts of every body; on by default for headless runs), `boxel_data.json` (the registry as `BoxelRegistry.to_dict()` writes it after the first observation) and `timing_summary.json`, which [Evaluation Framework](Evaluation_Framework) describes. `timing_summary.json` also carries the world counts below, and `world_counts.json` holds the counts while the run is under way.
 
 ### Ledger Rows (`ledger.jsonl`)
 
@@ -449,11 +449,11 @@ The kinds the pipeline writes:
 | `place_target` | `boxel`, `target_xy`, `boxel_center_xy` | Before a place, with the commanded target. |
 | `belief` | `region`, `op`, `status`, `channel`, plus provenance detail | On every change to a shadow fragment (below). |
 
-`step_end.status` is one of `STEP_END_STATUSES`: `ok` (the only value that lets the dispatcher go on to the next step of the plan), `sense_outcome`, `integrity_replan`, `motion_resolve_failed`, `pick_failure`, `place_failure`, `stack_failure`, `empty_hand`, `stale_precondition`, `home_not_reached`, `observe_ok`, `observe_incomplete` and `unlabelled`. `unlabelled` is written only when the dispatcher left a step without saying why, and fails gate G3.
+`step_end.status` is one of `STEP_END_STATUSES`: `ok` (the only value that lets the dispatcher go on to the next step of the plan), `sense_outcome`, `integrity_replan`, `motion_resolve_failed`, `pick_failure`, `place_failure`, `stack_failure`, `empty_hand`, `stale_precondition`, `home_not_reached`, `observe_ok`, `observe_incomplete`, `unlabelled`, `action_failed` and `dead`. `unlabelled` is written only when the dispatcher left a step without saying why, and fails gate G3. `action_failed` (an action that returned not ok) and `dead` (a move into a pit or the wumpus's cell) are written by the Wumpus world only; a bridge run never writes them.
 
 A `belief` row has `region` (the fragment ID), `op` (`add`, `forget`, `status` or `remove`), `status` (`unknown`, `found`, `not_here`, `unresolved`, or `null`) and `channel`. The channel names the observation behind the change, taken from the innermost `provenance()` block: `planned_sense_render`, `sweep_render`, `lost_caster_render`, `strike_park` or `superseded_unrendered`; it is `null` when no call site named one. `BeliefState` writes the rows for additions, status changes and forgotten fragments, `BoxelRegistry.remove_boxel` for each SHADOW boxel that leaves the registry.
 
-The TAMPURA bridge adds rows for its episode (`episode`, `driver_clock`, `bridge_timing`, `after_settle`, `main_return_readback`) and for its runtime gates (`gate_phase`, `render`, `plan_call`, `gate_info`, `gate_violation`, `readback_check`, `gate_record`).
+The TAMPURA bridge adds rows for its episode (`episode`, `driver_clock`, `bridge_timing`, `after_settle`, `main_return_readback`) and for its runtime gates (`gate_phase`, `render`, `plan_call`, `gate_info`, `gate_violation`, `readback_check`, `gate_record`). The Wumpus world writes its own rows beside `plan`, `step` and `step_end` (`wumpus_mission`, `wumpus_think`, `wumpus_action_result`, `wumpus_percept`, `wumpus_result`, `wumpus_files`): see [Wumpus World](Wumpus_World).
 
 ---
 
@@ -488,6 +488,27 @@ A snapshot that asks for images writes `eye_<k>_camera.png` (the robot's camera)
 
 ---
 
+### World Counts (`world_counts.py`)
+
+Every episode record carries how often a held object left the gripper outside a place (a drop) and how many bodies the arm or its load knocked (a collision), so that a success can be told from a clean success. `world_counts.py` builds and reads the fields and imports no simulator. The counts are the simulator's ground truth, read by the counts mode of `telemetry.py`; nothing in the pipeline decides on them. `--world-counts` (`auto`, `on`, `off`; default `auto`) arms them: `auto` is on in every headless run, also under `--no-telemetry` (the counts mode writes no frames, heartbeats or stream files), and off under the GUI.
+
+| Field | Type | Explanation |
+|-------|------|-------------|
+| `drops` | `Optional[int]` | Number of drops: a carried body left both finger pads, or the gripper opened on it, outside the release of a place. `None` when nothing could see it. |
+| `collisions` | `Optional[int]` | Number of distinct (action, body) pairs of a body the gripper did not hold that moved more than 3 mm after the arm, a body in its grip or a body so knocked touched it, plus the monitor's `knocked_off_table` bodies not among them. `None` when nothing could see it. |
+| `drop_detector`, `collision_detector` | `str` | How each count was detected, `cannot happen (kinematic carry)` (TAMPURA's arm), or `not detected`. A 0 is never written where nothing could see the event. |
+| `clean_success` | `Optional[bool]` | Success with no drop and no collision: `False` for a failure, `None` for a success whose counts are unknown. |
+| `drop_events`, `collision_events` | `list` | The events that were counted (fields below). |
+| `drops_noticed` | `Optional[int]` | Losses the robot's own checks noticed. In `timing_summary.json` the split by check is `drops_noticed_by`: `entry` (the place and stack entry assert), `lift` (the re-verify after the post-pick lift) and `carry` (`carry_hold_check`). |
+| `collisions_reported` | `Optional[int]` | Moves after which the executor's own contact report named a contact. |
+| `counts_cost_s` | `Optional[float]` | Wall time the counting took in the episode, by the observer's own clock. |
+
+A `drop_events` entry has `object`, `phase` (the telemetry phase), `t` (simulated seconds) and `how` (`left the finger pads with no release commanded`, `the gripper opened on it outside the release of a place` or `left the finger pads before the gripper was opened`). A `collision_events` entry has `object`, `phase`, `t`, `moved_mm` (the largest displacement seen in that action) and `by` (what touched it first: `arm link <index>`, `held <object>` or `knocked <object>`); a body added from the monitor's `knocked_off_table` verdict has `object`, `phase` and `source` (`knocked_off_table`) instead. `world_counts.json` holds `drops` and `collisions` as these event lists, plus `mode` (`counts` or `recorder`), `steps`, `closed` and `check_s`.
+
+`from_run_dir` reads the fields from a run's `timing_summary.json`, else from its `world_counts.json` (a run that crashed or was killed: the counts up to its end), else reports `not detected`. The bridge driver adds them to `EpisodeConfig.out` and `bridge_episode.json` under its own success test.
+
+---
+
 ### EpisodeConfig (`tampura_bridge/policy.py`)
 
 The TAMPURA bridge runs one pipeline episode inside TAMPURA's executing world as a single action, `boxel_episode`. `EpisodeConfig`, a `@dataclass`, is what the driver (`tampura_bridge/run_bridge_on_finddice.py`) hands to that action.
@@ -501,9 +522,10 @@ The TAMPURA bridge runs one pipeline episode inside TAMPURA's executing world as
 | `stop_before_planning` | `bool` | `False` | Return after the first plan-twin sync, before any `plan()` call. |
 | `log_level` | `str` | `'smart'` | The pipeline's `--log-level`. |
 | `max_plan_time` | `float` | `900.0` | Per-call planner time limit in seconds (`--max-plan-time`). |
-| `draw` | `frozenset` | empty | What the GUI draws besides the scene, a subset of `policy.DRAW_KINDS` (`boxels`; the driver's `--draw`, the launcher's `-Draw`). Ignored without the GUI. Drawing reads only our own registry and adds no body to the executing world. |
-| `switches` | `dict` | `{}` | Pipeline flags by name with string values, for example `m8`, `m9`, `m10`, `pick_aperture_from_pose`, `sense_over_region`, `grip_squeeze_mm`, `slip_fixes` (the effective set, `slip_fixes.resolve` of the flag) and `save_screenshots`. Each becomes the pipeline flag `--<name with hyphens> <value>`. |
-| `out` | `dict` | `{}` | Filled during the episode: `run_dir`, `observation`, `readback_identical`, `gates`, `error`, the settle disclosure and, from the driver, `g13_runtime`, `rewards`, `time_deltas`, `ledger_gates` and `outcome`. |
+| `draw` | `frozenset` | empty | What the GUI draws besides the scene, a subset of `policy.DRAW_KINDS` (`boxels`, `cameras`; the driver's `--draw`, the launcher's `-Draw`). Ignored without the GUI. `boxels` reads only our own registry; `cameras` writes what each of our cameras saw at every render to `camera_dir` and draws each camera's view volume as debug lines and a label. Neither adds a body to the executing world or changes a result. |
+| `camera_dir` | `str` | `''` | Absolute directory for the pictures of `--draw cameras` (with `--draw cameras` the driver passes `<save_dir>/cameras`, else it stays empty). |
+| `switches` | `dict` | `{}` | Pipeline flags by name with string values, for example `m8`, `m9`, `m10`, `pick_aperture_from_pose`, `sense_over_region`, `grip_squeeze_mm`, `world_counts`, `corridor_test`, `slip_fixes` (the effective set, `slip_fixes.resolve` of the flag) and `save_screenshots`. Each becomes the pipeline flag `--<name with hyphens> <value>`. |
+| `out` | `dict` | `{}` | Filled during the episode: `run_dir`, `observation`, `readback_identical`, `gates`, `error`, the settle disclosure and, from the driver, `g13_runtime`, `rewards`, `time_deltas`, `ledger_gates` and `outcome`, then the world counts (see World Counts). |
 | `driver` | `dict` | `{}` | The driver's clock stamps and RNG record, written to the ledger as the `driver_clock` row. |
 
 The driver writes `seed`, `scene_file`, `switches` and everything in `out` to `bridge_episode.json` in the save directory.
