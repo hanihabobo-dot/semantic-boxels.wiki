@@ -38,6 +38,10 @@ A uniform grid treats all space equally: every cell is the same size and carries
 
 **Give-ups are not observations.** After three blocked senses of one region the belief parks it as `unresolved`: the planner stops offering it, exactly as for an observed-empty region, but the belief keeps the two apart and the run report counts them separately. An episode that ends with only parked regions left and no target is a failure; a give-up followed by finding the target elsewhere is a success.
 
+**A rediscovery keeps what is still hidden (M7, on by default).** A sense that finds a registered body again must not delete belief without an observation. With `--m7 on`, the body's old fragments that the render did not clear stay unknown and attach to its new boxel, and the shadow recast of every body a sense registers is carved against every object box but its own and every existing fragment. At the third rediscovery (the give-up) the sensed region is not removed: it is suspended for `M7_SUSPEND_S` = 120 s of wall-clock time (`execution.py`) and then offered again. When only suspended regions are left, the episode ends at once with `exit_reason` `rediscovery_giveup` (`target_lost` when the target was seen and then lost) and a FAILED line that names the regions and the bodies. The reason is the ledger's belief-provenance check: dropping the fragments without a render wrote the belief with no observation behind it, and six counted episodes failed that check. `--m7 off` keeps the unrendered drop.
+
+**The record counts every planner round.** A run record's `plan_count` is `len(plan_times)`: every round that called the planner. A round that ends the search before a planner call (`all_searched`, `rediscovery_giveup`, and `target_lost`, their relabel) is not a planner round and is not counted, and the last round of a `no_plan_while_holding` episode, which did call the planner, is counted with its planning time in the total. A count of loop rounds would put an `all_searched` or `target_lost` episode one round too high, and dropping the failed disposal round would leave its planning time out. Records written under the loop-round counting differ in exactly these ways, so plan counts and planning times are compared within one counting only.
+
 **Status:** accepted deviation, PA-5 closed. It is documented in the thesis as a design choice.
 
 ---
@@ -60,9 +64,29 @@ On our scenes the camera sits at `[0.1, -0.8, 0.7]` looking at `[0.1, 0.0, 0.5]`
 
 - `sense` requires an empty hand. A held object and the arm stand in the camera's cone. A cost cannot force place-before-sense, because (pick, sense, place) and (pick, place, sense) have the same action multiset and so the same cost under any assignment; only a precondition can.
 - With M8 on, `sense` also takes a configuration from a static set that keeps the arm out of the eye's view of the region (see Pose-Aware Picks and Observation below).
-- The wrist camera appears only in `observe`, which re-poses registered objects. It never classifies a shadow region.
+- By default the wrist camera appears only in `observe`, which re-poses registered objects. It never classifies a shadow region. (With `--look` the look action renders from the wrist camera and also classifies the region it looks into.)
+
+**The arm camera is a switch.** `--eye fixed` is the default. `--eye arm` (`arm_eye.py`) makes the robot's own camera the only feed of perception, shadows and planner: the first image is taken at the arm's start configuration (`q_home`), every later image where the arm stands, and the fixed camera feeds nothing to the robot. It needs a look action (`--look boxel` or `--look centred`, next section). The mechanics are on [Look and Arm Camera](Look_and_Arm_Camera).
 
 **Status:** accepted simplification.
+
+---
+
+## One Look Action instead of Sense and Observe
+
+**Decision:** `--look boxel` (or `--look centred`) replaces `sense` and `observe` with one `look` action; the default is `--look off`, which keeps both.
+
+The look is a single action that carries `sense`'s knowledge effects and `observe`'s pose effects: a look at an object's own boxel does `observe`'s job, so the look domains keep no `observe`. `--look centred` is the reference look that uses no boxel model (the camera straight over the object the look is about, `observe`'s rule); `--look boxel` chooses the viewpoint from a lattice of camera poses inside a free-space boxel (`look_views.py`) and is the attempt to improve on the reference by using boxels. Both need `--m8 on`, and each loads its own generated domain (`look_domain.py`, `look_action.py`). See [Look and Arm Camera](Look_and_Arm_Camera).
+
+---
+
+## Hollow Objects and the Reach Aim
+
+**Decision:** An object whose class declares a cavity gets one more hiding region, the space under it (`--interior-regions on`, default `off`), and a pick out of a shadow region is aimed at the region's reachable part.
+
+The shadow model casts regions behind objects, never under them, so a target lying under an upside-down cup is in none of them. With the switch on, a class that declares a cavity (`HOLLOW_CAVITY` in `tampura_bridge/task_spec.py`, measured once from the collision mesh) gives each of its objects a region `interior_of_<object>` at table height, unknown until the object is moved and the space is looked at (`interior_regions.py`). Scenes of our own declare no cavity and get no such region. The switch is off by default: no scene of our own declares a cavity, and on find_dice the declared cavity is a model addition. See [Look and Arm Camera](Look_and_Arm_Camera).
+
+The reach aim is always on. When the reach gate refuses a shadow region's centre (`REACH_LIMIT_M` 0.80 m), `region_reach_aim` in `streams.py` aims the pick at the centroid of the region's reachable part (a 9 x 9 lattice over the footprint, inset by half the object's footprint); where the centre is reachable no code path differs. Without it a region straddling the reach limit can never be searched.
 
 ---
 
@@ -234,7 +258,7 @@ A pipeline run prints from Python and from C. PyBullet's `b3Printf` and `b3Warni
 - **What it shows.** A banner, then the robot narrating in the first person: what it sees, what it thinks about before each plan and what the plan intends, one line per step with how it went, notable observations under the step, warnings, and a closing verdict with one stats line. While the robot is busy, an animated colour sprite of the action (`console_art.py`, generated by `tools/sprite_tool.py` from `tools/sprites/*.txt`) is drawn beside a status line. A terminal of at least 48 columns and 12 rows gets the sprite, a narrower one gets a one-line status, and a captured console (a file) gets plain text without colour or animation.
 - **Events in, nothing out.** The pipeline reaches the console through `run_logger.py`: the ledger's plan, step, step_end, sense_result and observe_result rows, the stdout tee's narration lines and the numbers of `report_run_outcome`. The entry points add a few direct calls: the run header, the bridge's start-up note, warning and gate table, and the exit. The console reads nothing from the pipeline's state and feeds no decision. Every public entry swallows its own errors, and a failure while installing rolls everything back and leaves the raw terminal.
 - **Raw levels.** `normal`, `quiet` and `verbose` install nothing. Anything that parses the pipeline's output uses a raw level (`eval_runner.py` runs `quiet`, the A/B harness runs `normal`), because the smart console moves the raw stream into the debug file.
-- **Exit.** Both entry points (`test_full_pipeline.py` and the bridge driver) end with `console_ui.finish(code)`, which flushes, runs the exit handlers and ends the process with `os._exit`, because PyBullet's GUI teardown segfaults at interpreter exit.
+- **Exit.** Both entry points (`test_full_pipeline.py` and the bridge driver) end with `console_ui.finish(code)`, which flushes, runs the exit handlers and ends the process with `os._exit`, because PyBullet's GUI teardown segfaults at interpreter exit. The codes: 0 success, 1 a failed episode or a pre-flight rejection, 2 a bad command line, 130 Ctrl-C and 70 a crash. An exception out of `main()` is a crash, not a failed episode, so `test_full_pipeline.py` ends it with exit code 70 after its clean-up and shows the traceback as before; `eval_runner.py` files it as `crash_exit70` and does not bank it with an episode verdict.
 - **Colour and sound.** Styles use the fixed 256-colour palette wherever the terminal has it, because some terminal themes hide entries of the 16 ANSI colours; sprites carry ASCII stand-ins for terminals without UTF-8. Sound is opt-in (`SB_AUDIO`, `SB_VOICE`): `console_audio.py` synthesizes retro sci-fi loops and effects, Windows plays them through `tools/console_speaker.ps1`, and a failure only means silence.
 
 **Ctrl-C is lethal while the console is installed.** The console sets SIGINT to its default action, so Ctrl-C ends the process at the kernel level instead of raising `KeyboardInterrupt`. A GUI run whose window was closed leaves PyBullet's C client busy-waiting at full CPU. No Python code runs again, so a Python signal handler would never fire and the process would outlive its terminal. Under WSL the key never reaches the Windows side either: `wsl.exe` holds the console in raw mode and forwards Ctrl-C to the Linux process as SIGINT. The console is the one place that can make Ctrl-C reliable. The cost is that an interrupt prints no tidy ending and runs no clean-up (the files are line buffered, so nothing already written is lost). Like a SIGTERM or a segfault, it can leave the cursor hidden and keyboard echo off when it lands in the middle of an animated step, until the terminal is reset; the launcher shows the cursor again after its run.
