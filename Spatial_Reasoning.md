@@ -4,12 +4,13 @@
 
 ## Overview
 
-The spatial reasoning subsystem turns the fixed camera's detections into a typed spatial map of the workspace. It answers three questions: where the objects are (object boxels), what is hidden behind them (shadow boxels), and where the empty space is (free-space boxels). These three boxel types form the `BoxelRegistry` that the [Planning System](Planning_System) uses as its world model. Object boxels also carry a pose belief, a record of how well the believed centre is known, which decides when the planner may commit to a pick.
+The spatial reasoning subsystem turns the scene camera's detections (the fixed camera, or the arm camera with `--eye arm`) into a typed spatial map of the workspace. It answers three questions: where the objects are (object boxels), what is hidden behind them (shadow boxels), and where the empty space is (free-space boxels). These three boxel types form the `BoxelRegistry` that the [Planning System](Planning_System) uses as its world model. Object boxels also carry a pose belief, a record of how well the believed centre is known, which decides when the planner may commit to a pick.
 
-Five modules build and maintain the map: `shadow_calculator.py`, `free_space.py`, `cell_merger.py`, `uniform_grid.py` and `reboxelize.py`. All of them operate directly on `BoxelData`. Four further modules describe how the map is observed and inspected:
+Five modules build and maintain the map: `shadow_calculator.py`, `free_space.py`, `cell_merger.py`, `uniform_grid.py` and `reboxelize.py`. All of them operate directly on `BoxelData`. Five further modules describe how the map is observed and inspected, or add a hiding region of another kind:
 
 | Module | Role |
 |--------|------|
+| `interior_regions.py` | The interior hiding region of a hollow body: the space under a cover (see Interior Hiding Regions). Off by default. |
 | `perception.py` | The per-object detections the object boxels are built from, and the sense grid: where a sense looks inside a shadow fragment and when an endpoint counts as hidden. |
 | `pose_belief.py` | The pose radius, the commit margin and the fusion of fitted rectangles. |
 | `observe_views.py` | The configurations from which the fixed camera sees a shadow region and from which the wrist camera sees an object. |
@@ -28,7 +29,7 @@ The map lives in two workspace windows. Both start at the table surface; free sp
 
 **Module:** `shadow_calculator.py`, **class:** `ShadowCalculator`
 
-The shadow calculator computes the regions on the table that the camera cannot see because an object stands in front of them. These regions are where hidden targets might reside. `calculate_shadow_boxel(obj_boxel, obstacles, physics_client=None)` returns the fragments of one caster; the caller assigns their IDs.
+The shadow calculator computes the regions on the table that the camera cannot see because an object stands in front of them. The camera is the calculator's `camera_position`: the fixed camera with `--eye fixed` (the default). With `--eye arm` the observation camera is the arm camera, and the position follows it: `arm_eye.use_start_view` and `arm_eye.follow_arm` copy the arm camera's position into the calculator before every env render, and `register_new_detections` casts from the pose of the render it was given (see [Look and Arm Camera](Look_and_Arm_Camera)). These regions are where hidden targets might reside. `calculate_shadow_boxel(obj_boxel, obstacles, physics_client=None)` returns the fragments of one caster; the caller assigns their IDs.
 
 Only an object that rests on the table casts fragments. For an object whose lowest point is more than 1 cm above the table surface (a held object, or one left in mid-air) the call returns nothing, because such a body has no stable hidden region behind it. The tray is a support surface and never a caster, but it stays in the obstacle list for the other objects' shadows.
 
@@ -94,7 +95,7 @@ Slices closer than 4 mm in z collapse into one, so a thin fragment ends up with 
 | `contains_nontarget` | The view is clear, but another dynamic body intercepts endpoints inside the fragment. |
 | `clear_but_empty` | The view is clear and no other body intercepts an endpoint; supports in front of an endpoint do not count. |
 
-The blocker census runs the same grid against one render and lists an object as a blocker of a fragment when removing it is needed to bring every slice under the 5 percent fraction. When no object qualifies, the fragment's creator is listed as a fallback while its box still touches the fragment within 1 cm. The planner turns the census into `blocks_view_at` facts (see [Planning System](Planning_System)); the census is recomputed after every place, after any new registration and after the integrity monitor reports a change.
+The blocker census runs the same grid against one render and lists an object as a blocker of a fragment when removing it is needed to bring every slice under the 5 percent fraction. When no object qualifies, the fragment's creator is listed as a fallback while its box still touches the fragment within 1 cm. The planner turns the census into `blocks_view_at` facts (see [Planning System](Planning_System)); the census is recomputed after every place, after any new registration and after the integrity monitor reports a change. Under `--eye arm` no census is made.
 
 ### Shadow Lifecycle
 
@@ -115,11 +116,35 @@ flowchart TD
 - **Sweep.** The render of a sense is evidence about every fragment, so after every outcome except `found_target` the sense classifies all other fragments against it. A fragment that renders clear is removed (status `not_here`); a fragment that is still blocked shrinks as described next; a fragment that contains a non-target body is left for a planned sense; a target visible in another fragment is reported and left for the next plan.
 - **Partial reveal.** A `still_blocked` fragment shrinks to the padded bounding box of its hidden endpoints (each endpoint padded by half its slice's spacing in x and y and by the gap to the neighbouring slice in z, clamped to the fragment). The shrink happens only when it reveals more than 2 mm on some axis and leaves every extent above 1 mm. The fragment keeps its ID, its status and its strikes.
 - **Lost caster.** An object that is not detected while its believed region renders empty on every slice, or whose detection lies below the table, is retired with `retire_lost_objects`. Its object boxel is removed, along with each of its fragments that renders empty; fragments that are still occluded stay as unknown regions without a caster.
-- **Supersession.** When a sense discovers an object that already has a boxel, the old fragments of that object are removed and recast. No render backs this removal, and the ledger says so.
+- **Rediscovery (M7, `--m7`, default `on`).** When a sense discovers an object that already has a boxel, nothing of its old fragments is dropped without a render. The sweep has just tested every other fragment against the same render: the ones it shows empty are gone (status `not_here`), the ones still hidden were shrunk to the hidden part. Those remaining fragments stay, unknown, and pass to the new object boxel. The recast fragments are carved against every other object box and every existing fragment, so no space is held twice. One `sense_discovery` row per discovered body goes to the ledger. A sense that finds the same body in a fragment for the third time reaches the give-up below.
+- **Supersession (`--m7 off`).** The old fragments of the rediscovered object are removed and recast. No render backs this removal, and the ledger says so (`superseded_unrendered`).
+- **Rediscovery give-up (M7).** After three rediscoveries of one body its fragments are not recast, so nothing would cover the space it hides. The sensed fragment is then not removed: it is parked as `unresolved` for a suspension of `execution.M7_SUSPEND_S` = 120 s of wall time (`BeliefState.suspend`). When the time is up, `BeliefState.release_suspended` sets it back to `unknown` and the planner is offered it again; a later give-up suspends it again. A suspension ends early, without a release, when a sweep shows the region empty or it leaves the belief. If only suspended regions are left to search, the episode ends with the exit reason `rediscovery_giveup`, without a planner call. Every start and end of a suspension is a `m7_suspension` ledger event, and `timing_summary.json` carries `m7_suspend_s` and `m7_suspensions`. With `--m7 off` the sensed fragment is removed and marked empty.
 - **Parking.** A fragment that is `still_blocked` three times, or whose content the render cannot localize three times (a separate counter), is parked: its status becomes `unresolved`, the planner withholds it like an observed-empty fragment, it stays in the registry, and the run summary lists it as unsearched (`blocked_giveup_shadows` in `timing_summary.json`). A parked fragment is never recorded as empty.
-- **Ledger.** Every change of a fragment's status and every removal of a fragment from the belief or the registry writes one `belief` row to `ledger.jsonl` in the run directory, naming the channel behind it: `planned_sense_render`, `sweep_render`, `lost_caster_render`, `superseded_unrendered` or `strike_park`. Gate G5 in `tools/bridge_gates.py` reads these rows and fails a row whose channel it does not recognise.
+- **Ledger.** Every change of a fragment's status and every removal of a fragment from the belief or the registry writes one `belief` row to `ledger.jsonl` in the run directory, naming the channel behind it: `planned_sense_render`, `sweep_render`, `lost_caster_render`, `superseded_unrendered`, `strike_park`, `suspension_over` (a suspended region back to unknown) or, for a look, `planned_look_render`. Gate G5 in `tools/bridge_gates.py` reads these rows and fails a row whose channel it does not recognise.
 
 The wrist-camera observe action touches no fragment and no free cell; it re-poses registered object boxels only (see Observation Views).
+
+---
+
+## Interior Hiding Regions
+
+**Module:** `interior_regions.py`, **switch:** `--interior-regions on|off` (default `off`)
+
+A shadow fragment is the space behind an object. An object boxel is solid, so the space under a hollow body, such as an upside-down cup, would be no hiding place at all. An interior region adds that place. It is a `SHADOW` boxel with `region_kind = 'interior'` (a lateral fragment has `'lateral'`), and it is wired like a lateral fragment: registry, belief (status `unknown`), blocker census, planner facts, sense and its grid. The cover blocks the view, so the region is searched by moving the cover away and sensing or looking. Its ID is `interior_of_<object>`, with a `__NN` suffix when it is carved into several parts. `to_dict()` writes `region_kind` only for an interior region.
+
+**When one is created.** With the switch on, an object whose class declares a cavity (`ObjectInfo.cavity`, the inner footprint and height; `None` for a solid body, as for every object of the tabletop scenes) owns one region when all of these hold:
+
+- the cavity holds a target class, resting flat at either quarter turn (`holds`);
+- the object rests on the table (its bottom within 1 cm of the surface);
+- the region, the cavity's footprint centred on the object's box from the table up to the cavity height (never above the box top), is at least 1 mm thick in every axis.
+
+In the TAMPURA bridge the cavities are `task_spec.HOLLOW_CAVITY`, one per cup class. The region is cast at the first observation (`cast_first_observation`) and for an object registered later, whether discovered in a fragment or detected anew. It is carved against every other object box and every existing fragment, so a point belongs to at most one region, and a remainder narrower than 1 cm is dropped. A placement by the robot casts none. For a body registered after the first observation the region is cast unless its whole footprint lay in free-space boxels, space observed empty before the body stood there (`observed_before`, a 5 x 5 lattice).
+
+**What it does afterwards.** The region is a fixed region of space: moving the cover leaves it where it was. The IDs are kept in the cover's `interior_boxel_ids`, not in `shadow_boxel_ids`, so the rediscovery clean-up and the lost-caster retirement leave them alone; a region leaves the belief only through a render of its own grid.
+
+**A target seen under a cover.** A detection of the target inside the box of a cover that still stands over its region is no pose the robot can use: no wrist view sees it and no grasp reaches it. It is not registered as an object. The module records it as seen under that cover, and while the record holds, the planner is offered only that region (`withheld` returns the other unknown regions, the belief itself is unchanged), so the plan is: move the cover, look, pick. If no plan binds through that region, the record ends (`release`) and is not made again for it, and every unknown region is on offer again. When a look or sense shows the target inside the region with the cover away, `holds_detection` reports it, because the lowest sense slice sits above a target shorter than 2 cm.
+
+How the look action treats a cover that still stands over its region is described in [Look and Arm Camera](Look_and_Arm_Camera).
 
 ---
 
@@ -145,13 +170,15 @@ The algorithm is a **breadth-first octree subdivision**. The root covers the saf
 
 ### `min_resolution` and the Auto-Cell Clamp
 
-The constructor default for `min_resolution` is `0.035` m, but `test_full_pipeline.py` **overwrites it at run time**. It first computes `auto_cell = (largest object AABB extent) + 0.01` m over the scene's objects, the tray excluded, then sets the effective resolution by a three-way branch:
+The constructor default for `min_resolution` is `0.035` m, but `test_full_pipeline.py` **overwrites it at run time**. It first computes `auto_cell = partition_extent(...) + 0.01` m, then sets the effective resolution by a three-way branch:
 
 | Baseline | `--min-boxel-size` | Effective resolution |
 |----------|--------------------|----------------------|
 | `semantic` | not given | `auto_cell` |
 | `semantic` | given explicitly | the raw `--min-boxel-size` value (may be finer than `auto_cell`) |
 | `uniform` | not applicable | `max(--uniform-cell-size, auto_cell)` |
+
+`partition_extent(objects, target_extent)` is the largest extent of any object's size: the plane, table, robot, tray and bodies without a size are left out, and an occluder counts at its own size. When the scene declares a class size bound (`SceneConfig.target_extent`), every target counts at that bound instead of its own size, so a hidden target's true size never sets the partition. A scene without a declared bound, and the TAMPURA bridge (whose sizes are already class sizes), count every body at its own size.
 
 A uniform cell finer than the largest object makes the `boxel_fits` precondition of `place` unsatisfiable, which is why the uniform baseline is clamped to `auto_cell`. The explicit `--min-boxel-size` opt-out lets the semantic baseline produce boxels below `auto_cell` for the anytime-compactness sweep. Every halving of the leaf size adds an octree level along every boundary, so very small values multiply the boundary cells that each re-boxelization produces; the evaluation matrix includes 1 cm and 1 mm leaf sizes (see [Evaluation Framework](Evaluation_Framework)). The resolution actually used is recorded as `effective_min_boxel_size` in the run configuration. Neither knob affects object and shadow boxels, which stay per object and per caster.
 
@@ -264,7 +291,7 @@ These fields live in memory only; `to_dict()`, `boxel_data.json` and the ledger 
 
 **Fusion (M9).** The rectangle of each complete detection is fused into the boxel: its yaw is aligned to the stored one by quarter turns, the extents become the per-axis maximum and are capped at the maximum pinch span, and an observation larger than the stored extents by more than two pixel footprints is not fused. A fitted yaw below its camera's deadband is stored as 0.
 
-**Keeping a finer radius (`pose_radius_keep`, a default slip fix).** `record_detection` takes a `camera` argument (`eye` or `wrist`). With the fix on, a later complete detection of a body the belief already bounds does not loosen the radius beyond what the earlier detection still gives: the radius is `min(r_new, r_ref + |c_new - c_ref|)`, where `r_ref` and `c_ref` belong to the measured detection that set the current bound, and the shift is the larger of the shifts of the box centre and of the fitted rectangle's centre, so the bound holds for whichever centre a pick aims at. The reference is valid only while the radius is the one this rule last wrote and the box stands where that write left it (to 0.5 mm per axis); any other radius writer, or a box moved by a place or a partial re-pose, invalidates it, and a first registration is left as the formula sets it. The overhead camera's yaw does not replace a consistent wrist yaw: the wrist's yaw stays when the two discs overlap and the aligned yaws differ by less than the two cameras' yaw noises together. The extents and the rectangle centre stay the later detection's. See **Slip fixes** in the [Execution Pipeline](Execution_Pipeline) page.
+**Keeping a finer radius (`pose_radius_keep`, a default slip fix).** `record_detection` takes a `camera` argument (`eye` or `wrist`). With the fix on, a later complete detection of a body the belief already bounds does not loosen the radius beyond what the earlier detection still gives: the radius is `min(r_new, r_ref + |c_new - c_ref|)`, where `r_ref` and `c_ref` belong to the measured detection that set the current bound, and the shift is the larger of the shifts of the box centre and of the fitted rectangle's centre, so the bound holds for whichever centre a pick aims at. The reference is valid only while the radius is the one this rule last wrote and the box stands where that write left it (to 0.5 mm per axis); any other radius writer, or a box moved by a place or a partial re-pose, invalidates it, and a first registration is left as the formula sets it. The fixed camera's yaw does not replace a consistent wrist yaw: the wrist's yaw stays when the two discs overlap and the aligned yaws differ by less than the two cameras' yaw noises together. The extents and the rectangle centre stay the later detection's. See **Slip fixes** in the [Execution Pipeline](Execution_Pipeline) page.
 
 | Constant | Value | Meaning |
 |----------|-------|---------|
@@ -309,7 +336,7 @@ The `BoxelRegistry` ([Core Data Structures](Core_Data_Structures)) is built dire
 
 The producers assign most IDs. An object boxel's ID is the object's name. The shadow fragments of the initial observation are `shadow_of_<object>`, with a suffix `__NN` when an occluder has several fragments. Free-space cells and fragments cast later get `free_NNN` and `shadow_NNN` from `add_boxel()`. Shadow-to-object links (`created_by_boxel_id`, `created_by_object`, `shadow_boxel_ids`) are set when the fragments are cast, and any object or shadow boxel whose bottom lies within 1 cm of the table is tagged `on_surface = "table"`. `add_boxel()` refuses a second OBJECT boxel for an `object_name` that another boxel already holds, and `remove_boxel()` writes a ledger row when a shadow fragment leaves.
 
-**In the TAMPURA bridge.** `tampura_bridge/env_adapter.py` runs this code over TAMPURA's find_dice world. It takes the camera and the workspace window from the task specification, and the window bounds the free space and the placement. The shadow caster takes a different table: TAMPURA's shortened table (`shadow_table_ranges()`, read from `get_shortened_table_dims`, the region its place sampler draws from). The generator can put a cup outside the window, and a shadow clamped to the window would come out empty or reversed, so the shadow clamp uses the wider table. It sets `shadow_raycast_client` to the plan twin, whose bodies are posed from the believed object boxes; a body without a boxel is parked below the table, so the shadow rays do not meet bodies the robot has not seen. Detection, boxel generation and re-boxelization are the code described on this page.
+**In the TAMPURA bridge.** `tampura_bridge/env_adapter.py` runs this code over TAMPURA's find_dice world. It takes the camera and the workspace window from the task specification, and the window bounds the free space and the placement. The shadow caster takes a different table: TAMPURA's shortened table (`shadow_table_ranges()`, read from `get_shortened_table_dims`, the region its place sampler draws from). The generator can put a cup outside the window, and a shadow clamped to the window would come out empty or reversed, so the shadow clamp uses the wider table. It sets `shadow_raycast_client` to the plan twin, whose bodies are posed from the believed object boxes; a body without a boxel is parked below the table, so the shadow rays do not meet bodies the robot has not seen. Each object's `ObjectInfo.cavity` is the class's `task_spec.HOLLOW_CAVITY` entry (class knowledge like the size, no pose), or `None` for a class without one; only `--interior-regions on` reads it. Detection, boxel generation and re-boxelization are the code described on this page.
 
 ---
 
@@ -347,6 +374,9 @@ The camera and GUI images (`eye_<k>_camera.png`, and `eye_<k>_gui.png` under the
 | `--m10 on` or `off` | `on` | A body that the finger pads touch in a failed pick gets an unknown pose; a pick whose pads touched the target is not retried inside the action. |
 | `--pick-aperture-from-pose on` or `off` | `on` | The pads open to the pinch half-width plus `pose_radius` plus 8 mm. |
 | `--sense-over-region on` or `off` | `on` | With M8 on, the over-region sense views. |
+| `--m7 on` or `off` | `on` | A sense that finds a registered body again keeps its still-hidden fragments and carves the recast against every fragment; the give-up after three rediscoveries suspends the region for 120 s. Off drops the old fragments unrendered. |
+| `--interior-regions on` or `off` | `off` | The space under a hollow body is a hiding region (see Interior Hiding Regions). |
+| `--eye fixed` or `arm` | `fixed` | The camera that casts the shadows and takes the images; `arm` needs a look mode (see [Look and Arm Camera](Look_and_Arm_Camera)). |
 | `--save-screenshots on` or `off` | `off` | The world eye's PNG images. |
 | `--show-free` | off | Draws the free-space cells in the GUI overlay, which otherwise shows objects and shadows. |
 | `--no-boxel-viz` | off | Keeps the GUI but draws no boxel boxes or labels. |
