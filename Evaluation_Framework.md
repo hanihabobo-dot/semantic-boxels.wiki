@@ -191,7 +191,7 @@ For sweeps that vary `n_occluders`, it emits figures against scene size. Scene s
 
 These are written once per sweep:
 
-- `failure_modes`: a stacked bar per (goal, variant) counting successes and the `exit_reason` of every failure. `physics_mismatch`, `drop_failed` and `all_searched` are folded into `planner_failed`. The pipeline's exit reasons (above) do not include `drop_failed`: no code sets it, and the plotter (and the failure text of `run_logger.py`) only recognises the name.
+- `failure_modes`: a stacked bar per (goal, variant) counting successes and the `exit_reason` of every failure. `physics_mismatch`, `drop_failed` and `all_searched` are folded into `planner_failed`. The pipeline's exit reasons (above) do not include `drop_failed`: no code sets it, and the plotter keeps the name only for records of older sweeps.
 - `plan_count_distribution`: a histogram of the replan count per (goal, variant).
 - `tampura_wallclock_comparison`: see Baselines.
 - `solved_vs_time` and `solved_vs_time_linear`: the cumulative share of cells solved within a wall-clock budget, one panel per goal and one line per (baseline, boxel floor). The denominator is every cell of the group, so the right-hand plateau equals the group's success rate. The curves extend to 1800 s.
