@@ -8,7 +8,11 @@ The scene environment module (`boxel_env.py`) builds and runs the PyBullet simul
 
 | File | Role |
 |------|------|
-| `boxel_env.py` | `BoxelTestEnv`, `SceneConfig`, `ObjectSpec`, the scene presets. |
+| `boxel_env.py` | `BoxelTestEnv`: the two physics clients, scene construction, the camera and the perception interface. |
+| `world_scenes.py` | `ObjectShape`, `ObjectSpec`, `SceneConfig`, `OBJECT_COLORS` and the five scene presets. |
+| `world_placement.py` | `WorldPlacement`, the class `BoxelTestEnv` derives from: random, reach-checked and hidden-target placement. |
+| `world_setup.py` | The world stages of an episode: `partition_extent`, `build_world`, `first_observation`, `build_registry`. |
+| `pipeline_args.py` | `parse_pipeline_args`, the pipeline's command line, and the rules applied after parsing. |
 | `perception.py` | Object detection from the rendered camera image; the sense-grid geometry that sensing and the blocker census share. |
 | `visualization.py` | `BoxelVisualizer`, the GUI debug overlay, and its concealment during observations. |
 | `world_eye.py` | Text snapshots of the world, the belief and the camera view; the optional camera PNGs. |
@@ -110,7 +114,7 @@ The bridge's subclass is `TampuraWorldEnv`, described under TAMPURA find_dice Sc
 | `_TABLE_PLACE_X_RANGE` | `(-0.20, 0.60)` | Spawn window in X without the reach constraint. No preset uses it. |
 | `_TABLE_PLACE_Y_RANGE` | `(-0.50, 0.50)` | Spawn window in Y without the reach constraint. |
 | `_ROBOT_BASE_XY` | `(-0.4, 0.0)` | Franka Panda base position. |
-| `_PANDA_REACH_RADIUS` | `0.65` m | Reach disk radius used by `constrain_to_reach` and the post-spawn reach check. |
+| `_PANDA_REACH_RADIUS` | `0.65` m | Reach disk radius used by `constrain_to_reach` and the reach check of the chosen positions. |
 | `use_uniform_grid` | `False` | When `True`, free-space generation uses the uniform-grid baseline. |
 | `plan_robot_id` | | Body ID of the Panda in the plan client. |
 | `shadow_raycast_client`, `pick_contact_floor`, `reach_envelope` | `None` | Task inputs of an adopted scene (see Adopting an Existing World). |
@@ -187,13 +191,13 @@ Objects are placed with their base on the table surface; the Z coordinate is `ta
 3. **Load the Franka Panda**: `franka_panda/panda.urdf` at `[-0.4, 0, 0]` with a fixed base. The robot model (arm joints, finger joints, end-effector link, gripper links) is resolved by joint and link name and installed with `robot_utils.use_robot_model()`; for this URDF it must equal `PANDA_PYBULLET_DATA` (arm joints 0 to 6, finger joints 9 and 10, end effector link 11). Both finger links get lateral friction 1.2 in the executing client: the grasp is held by pad friction alone, and against an object friction of 1.0 Bullet's multiplicative combination gives a coefficient of 1.2 at the contact. Both finger joints are reset to 0.04 m (open) in the executing and the plan client, because the URDF's prismatic fingers load closed.
 4. **Optional tray**: if `scene_config.enable_tray`, a fixed-base tray (`tray/traybox.urdf`, scale 0.4, about 0.24 x 0.24 m with 3 cm walls) is spawned at `(-0.130, 0.380)`, registered as `"tray"` with `is_tray=True` and no occluder role. It is the support of the find-and-tray-stack goal, which enables it automatically. Random placement reserves its footprint.
 5. **Create occluders, then targets**: each body is created in both clients with `p.createCollisionShape()` and `p.createMultiBody()`, supporting BOX, CYLINDER and SPHERE shapes.
-6. **Settle physics**: 10 `p.stepSimulation()` steps, then `update_object_positions()`. `main()` runs 50 further steps (about 0.2 s at 240 Hz) before the first observation.
+6. **Settle physics**: 10 `p.stepSimulation()` steps, then `update_object_positions()`. `build_world()` (`world_setup.py`) runs 50 further steps (about 0.2 s at 240 Hz) before the first observation.
 
 ---
 
 ## Scene Presets
 
-Five preset scene factory functions are available, selected with the `--scene` CLI flag (`default`, `mixed`, `scalability`, `stack`, `random-pairs`). Every preset object is narrower than the Panda's 0.08 m finger opening.
+Five preset scene factory functions are available (defined in `world_scenes.py`, with `SceneConfig` and `ObjectSpec`; `boxel_env.py` re-exports them), selected with the `--scene` CLI flag (`default`, `mixed`, `scalability`, `stack`, `random-pairs`). Every preset object is narrower than the Panda's 0.08 m finger opening.
 
 ### `default_scene()`
 
@@ -235,22 +239,22 @@ Wraps `scalability_scene`. The hidden-target count is drawn uniformly from `[1, 
 
 ### Declared Target Size
 
-`SceneConfig.target_extent` is the upper bound (m) on a target's largest full extent, the size the agent may know of a target before it sees it. `main()` counts every target at this bound, and every occluder at its own size, when it sets `auto_cell` (the uniform cell and, without `--min-boxel-size`, the semantic leaf floor: the largest extent plus 0.01 m, through `partition_extent()`). The presets declare `default_scene` 0.04, `mixed_shapes_scene` 0.06 and `scalability_scene` 0.040 (twice the largest target half-extent of 0.020; `random_pairs_scene` inherits it). A scene without occluders (`stack_scene`, or `scalability_scene` with `n_occluders=0`) declares none, since every target is in view, and each target counts its own size. The bridge's env passes no scene config and keeps its `task_spec` class sizes (`tests/test_partition_extent.py`).
+`SceneConfig.target_extent` is the upper bound (m) on a target's largest full extent, the size the agent may know of a target before it sees it. `build_world()` counts every target at this bound, and every occluder at its own size, when it sets `auto_cell` (the uniform cell and, without `--min-boxel-size`, the semantic leaf floor: the largest extent plus 0.01 m, through `partition_extent()` in `world_setup.py`). The presets declare `default_scene` 0.04, `mixed_shapes_scene` 0.06 and `scalability_scene` 0.040 (twice the largest target half-extent of 0.020; `random_pairs_scene` inherits it). A scene without occluders (`stack_scene`, or `scalability_scene` with `n_occluders=0`) declares none, since every target is in view, and each target counts its own size. The bridge's env passes no scene config and keeps its `task_spec` class sizes (`tests/test_partition_extent.py`).
 
 ### Random Placement
 
-Scenes without fixed positions (`scalability`, `random-pairs`, `stack`) draw them with `numpy.random.RandomState(seed)` for the occluders and `seed + 1000` for the targets:
+Scenes without fixed positions (`scalability`, `random-pairs`, `stack`) draw them, through the `WorldPlacement` methods (`world_placement.py`) that `_create_occluders()` and `_create_targets()` call, with `numpy.random.RandomState(seed)` for the occluders and `seed + 1000` for the targets:
 
 - **Window:** with `constrain_to_reach=True` (all three presets) positions lie in the safe window inset by 0.10 m, X in [0.0, 0.60] and Y in [-0.30, 0.30], and within 0.65 m of the robot base. The reach disk ends the usable region at X = 0.25 on the center line. Without the constraint the window is `_TABLE_PLACE_*` inset by 0.10 m; only a hand-built `SceneConfig` does that.
 - **Spacing:** at least 0.15 m center to center between spawned objects and from reserved positions (the occluders, the tray, the hidden targets already placed). The 0.10 m edge inset is independent of the spacing.
 - **Budget:** 400 rejection-sampling attempts per requested object, pooled over the call. When the budget runs out a `RuntimeError` ("Could not place ...") is raised; there is no silent fallback.
-- **Reach check:** with `constrain_to_reach`, a post-spawn check raises when any occluder or target lies outside the reach disk. It backstops caller-supplied positions.
+- **Reach check:** with `constrain_to_reach`, the chosen occluder positions and then the chosen target positions are checked before their bodies are created, and a `RuntimeError` is raised when any lies outside the reach disk. It backstops caller-supplied positions.
 
 ### Hidden-Target Placement
 
-`_hidden_xy_positions()` places the first `n_hidden` targets so that the fixed camera cannot see them. Placement runs during scene construction, so it uses the fixed camera in every `--eye` mode. For each target:
+`_hidden_xy_positions()` places the first `n_hidden` targets so that the fixed camera cannot see them. Placement runs during scene construction, so it uses the fixed camera in every `--eye` mode. For each target, candidates are drawn until one passes:
 
-1. Pick a random occluder and take the horizontal direction from the camera through the occluder.
+1. Pick a random occluder (a fresh draw for every candidate) and take the horizontal direction from the camera through the occluder.
 2. Sample a candidate behind the occluder along that direction: distance occluder half-width + target half-width + 5 mm plus a random offset of up to the occluder's half-width, with lateral jitter bounded by the occluder's half-width minus the target's half-width and 5 mm.
 3. Reject candidates outside the placement window or the reach disk, closer than the physical-overlap distance to any occluder, or closer than 0.10 m to a reserved point or an earlier hidden target.
 4. Verify with PyBullet raycasts: 8 rays from the camera to the 8 corners of the prospective target (shrunk inward by 1 mm). The candidate is accepted only if every ray is intercepted by a non-background body. This is the same 8-corner criterion as `oracle_detect_objects()`, so the scene is self-consistent with the harness's visibility check.
@@ -258,6 +262,8 @@ Scenes without fixed positions (`scalability`, `random-pairs`, `stack`) draw the
 The budget is 4000 candidates per target. When it runs out, `_create_targets()` raises `RuntimeError` with the seed and the counts; there is no fallback to random placement. Visible targets are placed afterwards by `_random_xy_positions()`, clear of the occluders, the tray and the hidden targets.
 
 ### Scene Flags
+
+`parse_pipeline_args()` in `pipeline_args.py` defines the flags and applies the rules that tie them together (the scene promotions and the `random-pairs` checks below).
 
 | Flag | Default | Effect |
 |------|---------|--------|
@@ -273,7 +279,7 @@ The budget is 4000 candidates per target. When it runs out, `_create_targets()` 
 | `--no-gui` | off | Run headless. |
 | `--no-boxel-viz` | off | Keep the GUI but skip the boxel overlay. |
 | `--show-free` | off | Include free-space boxels in the overlay. |
-| `--allow-unwinnable` | off | Inspection mode: a find-and-tray-stack scene without a visible and a hidden target runs with a warning instead of stopping. |
+| `--allow-unwinnable` | off | Inspection mode: the pre-flight's role check of a find-and-tray-stack scene warns instead of stopping, so the run opens on the scene. Goal formation in `main()` applies the same rule and still ends the run with an error when a role is missing. Scene-construction failures always stop the run. |
 | `--save-screenshots on\|off` | `off` | Save the eye's camera PNGs (see Camera Images and the World Eye). |
 | `--eye fixed\|arm` | `fixed` | The scene camera: the fixed camera, or the arm camera for every image (see Camera Model). `arm` needs `--look boxel` or `--look centred`. |
 | `--eye-start-joints a,b,...` | empty | With `--eye arm`, the arm's start configuration (one angle per arm joint, radians), which is also `q_home`. Empty takes the caller's home joints (find_dice: TAMPURA's `DEFAULT_ARM_POS`), else `arm_eye.TAMPURA_HOME_JOINTS`. |
@@ -283,7 +289,7 @@ The budget is 4000 candidates per target. When it runs out, `_create_targets()` 
 
 ### Pre-flight
 
-Before the GUI opens, `test_full_pipeline.py` builds the scene once headless (a `DIRECT` `BoxelTestEnv`). Scene construction is deterministic in the seed, so this checks the exact scene the real run builds a moment later. A scene that cannot be built (`Could not place ...`, a spawn outside the reach disk), or a find-and-tray-stack scene without at least one visible and one hidden target, ends the run with `[pre-flight] seed N rejected: ...`. The seed on the command line is the seed that runs; no re-rolling of any kind happens. After the settle (and, under `--eye arm`, after the arm camera is installed, so the rays start at the arm camera), `main()` runs one oracle pass on scenes that request hidden targets and prints whether the guarantee holds; a mismatch is a warning and the run continues.
+Before the GUI opens, `test_full_pipeline.py` builds the scene once headless (a `DIRECT` `BoxelTestEnv`). Scene construction is deterministic in the seed, so this checks the exact scene the real run builds a moment later. A scene that cannot be built (`Could not place ...`, a spawn outside the reach disk), or a find-and-tray-stack scene without at least one visible and one hidden target, ends the run with `[pre-flight] seed N rejected: ...`. The seed on the command line is the seed that runs; no re-rolling of any kind happens. After the settle (and, under `--eye arm`, after the arm camera is installed, so the rays start at the arm camera), `build_world()` runs one oracle pass on scenes that request hidden targets and prints whether the guarantee holds; a mismatch is a warning and the run continues.
 
 ---
 
@@ -391,9 +397,9 @@ The `observe` action uses it, and the plan twin renders it to decide which look 
 | Intrinsics | 640 x 480, vertical field of view 60 degrees, near 0.01 m, far 5.0 m. | 640 x 480, vertical field of view 49.13 degrees (focal length 525 px, principal point at the image center), near 0.02 m, far 5.0 m (`WRIST_CAMERA_*`). |
 | Projection | `computeProjectionMatrixFOV` at aspect 640/480. | The same call with the arm camera's values. |
 
-Set-up in `main()`:
+Set-up runs in three places. Before the world is touched, `modes_from_args()` in `test_full_pipeline.py` checks that `--eye arm` has a look and chooses the start configuration. `build_world()` in `world_setup.py` then places the arm, settles the physics and makes the arm camera the env's camera; `first_observation()` takes the first image and adds the regions it does not show:
 
-1. **Start configuration.** The arm is placed at the start configuration before the physics settle, in the executing client and in the plan twin, and is held there (motor force 240). The configuration is `--eye-start-joints`, else the caller's home joints (find_dice passes TAMPURA's `DEFAULT_ARM_POS`), else `arm_eye.TAMPURA_HOME_JOINTS` (TAMPURA's home joints, also on our tabletop). It is `q_home`, the place the arm starts from and returns to. A start configuration that touches a task body is refused. An adopted world is not moved: its arm already stands at home.
+1. **Start configuration.** The arm is placed at the start configuration before the physics settle, in the executing client and in the plan twin, and is held there (motor force 240). The configuration is `--eye-start-joints`, else the caller's home joints (find_dice passes TAMPURA's `DEFAULT_ARM_POS`), else `arm_eye.TAMPURA_HOME_JOINTS` (TAMPURA's home joints, also on our tabletop); `--eye-start-joints` that differ from the caller's home joints are refused. It is `q_home`, the place the arm starts from and returns to. A start configuration that touches a task body is refused. An adopted world is not moved: its arm already stands at home.
 2. **First image.** After the settle the env's camera attributes take the arm camera at the start configuration (`use_start_view`), so the first `get_camera_observation()` is an arm-camera image. On find_dice the start configuration is TAMPURA's `DEFAULT_ARM_POS`, the arm position that defines the fixed eye (`task_spec.EYE_*`), so the first image is taken from that arm position.
 3. **Following.** From the first image on, `follow_arm` makes every render of the env (observation, detection, the GUI panes, the world eye) take the arm camera at the arm's current joints first, and the shadow calculator's camera position follows it. The camera is proprioception (the hand's kinematics and a declared mount), never a read of a simulator object.
 4. **The unseen part of the table.** The part of the safe window that the first image does not show (a cell counts as seen only when its whole volume up to the planner's hidden-target height lies in the image with 8 px to spare) joins the first scan as hidden-region boxels, so free space is made only where the image showed the table.
@@ -431,7 +437,7 @@ Ground truth is read in this module for logging only; nothing in it feeds the re
 
 Detection is sim-grade real perception (`perception.detect_objects_from_render()`), not a body-ID oracle:
 
-1. `get_camera_observation()` renders RGB, depth and instance segmentation with `p.getCameraImage(..., ER_TINY_RENDERER)`. The CPU rasterizer behaves the same on the GUI and `DIRECT` clients, so a GUI run and its headless twin perceive the same pixels. One render costs about 0.2 s.
+1. `detect_objects()` (which `get_camera_observation()` calls) renders RGB, depth and instance segmentation with `p.getCameraImage(..., ER_TINY_RENDERER)`. The CPU rasterizer behaves the same on the GUI and `DIRECT` clients, so a GUI run and its headless twin perceive the same pixels. One render costs about 0.2 s.
 2. For each candidate body ID (all scene objects except `plane`/`table`/`robot`) with at least `DETECTION_MIN_PIXELS = 6` segmentation pixels, the depth pixels are unprojected to a world-frame point cloud (canonical OpenGL inverse at pixel centers).
 3. The cloud's axis-aligned box gets completion priors for surfaces a single camera cannot see. The priors only enlarge the box:
    - **Square footprint:** scene objects are box-like with near-square footprints, but the face away from the camera is invisible, so the observed footprint is shrunk along the viewing direction. The shorter horizontal axis is extended, on the side pointing away from the camera, to match the longer one. The tray, which is deliberately not square, is exempt.
@@ -467,7 +473,7 @@ For each detected object, in spawn order, `generate_boxels()`:
 2. Calls `ShadowCalculator` to compute shadow regions, visiting the objects in sorted name order. Each cast takes every other object boxel and every shadow computed so far as obstacles, so overlapping shadow volumes are carved out of the later one and each table point belongs to at most one SHADOW boxel. The tray is never a caster. A shadow boxel is named `shadow_of_<object>`, with a suffix `__NN` when the object casts several slabs.
 3. Marks the object boxel `is_occluder=True` if it produces shadows. An object resting more than 0.01 m above the table (held, or left mid-air) casts none.
 
-The result is a `List[BoxelData]` (object and shadow boxels) consumed by free-space generation and the `BoxelRegistry`. Free-space generation is triggered separately via `generate_free_space()` because it requires both object and shadow boxels as input; `main()` then merges the cells (unless the uniform baseline is on) and calls `annotate_free_space_surface()`. See [Spatial Reasoning](Spatial_Reasoning).
+The result is a `List[BoxelData]` (object and shadow boxels) consumed by free-space generation and the `BoxelRegistry`. Free-space generation is triggered separately via `generate_free_space()` because it requires both object and shadow boxels as input; `first_observation()` then merges the cells (unless the uniform baseline is on) and calls `annotate_free_space_surface()`. See [Spatial Reasoning](Spatial_Reasoning).
 
 ---
 
