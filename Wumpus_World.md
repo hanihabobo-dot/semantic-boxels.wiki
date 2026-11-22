@@ -13,7 +13,7 @@ Two controllers share the env:
 | `explore` | `wumpus/explore.py` | A small propositional controller written for this env. It keeps sets of cells known free of pits and of wumpuses, walks to the nearest unvisited safe cell, and grabs on glitter. It is a test controller for the env, not a result. |
 | `lw1` | `wumpus/lw1_driver.py` | LW1 (Bonet and Geffner, AAAI 2014, the planner the driver's docstring names) runs as an external process, and every action it executes is carried out by the robot. LW1 calls the classical planner FF (v2.3) for its action selection. Both binaries are built outside this repository (see **The LW1 Path**). |
 
-The package uses the shared pieces of the rest of the system and adds none of the boxel planning pipeline: `perception.detect_objects_from_render` for percept detection, `robot_utils` for the Panda model, inverse kinematics and the grip constants, `boxel_data.BoxelRegistry` for the cell boxels, and `console_ui` and `run_logger` for the console. The pipeline of [Execution Pipeline](Execution_Pipeline) and the planner of [Planning System](Planning_System) are not involved.
+The package uses the shared pieces of the rest of the system and adds none of the boxel planning pipeline: `perception.detect_objects_from_render` for percept detection, `robot_utils` for the Panda model, inverse kinematics and the grip constants, `boxel_data.BoxelRegistry` for the cell boxels, and `console_ui` and `run_logger` for the console (`console_ui.Console` is made of `ConsoleScreen` in `console_screen.py`, `ConsoleNarration` in `console_narration.py` and the words of `console_phrases.py`). The pipeline of [Execution Pipeline](Execution_Pipeline) and the planner of [Planning System](Planning_System) are not involved.
 
 | File | Role |
 |------|------|
@@ -212,7 +212,7 @@ Two comparisons use it. The replay compares LW1's own execution with the robot's
 
 `replay(env, expected)` executes the trace's actions on the robot through `lw1_exec.execute`, one after the other. It returns `status` (`ok`, `dead` or `fail`), `why`, one record per executed action, `mismatches` (the steps whose observation differs from the trace's), `divergence`, `robot_trace` and `wall_s`. It stops at the first death or failure; a differing observation does not stop it. `passed(result)` holds when the status is `ok` and the divergence is `None`.
 
-`batch(size, blocks, traces, out_dir, bench, vis)` replays, for each of LW1's hidden blocks, the trace LW1 alone produced for that block on a world built from the block (`broken-hidden/h<k>.pddl` of the LW1 benchmark directory `bench`). A block with no trace, or an empty trace (LW1 made no move), fails. It writes one `gw2_p<NN>_h<kkk>.json` per replayed block and a `gw2_p<NN>_summary.json`; the row of every replayed block carries the incident fields.
+`batch(size, blocks, traces, out_dir, bench, vis)` replays, for each of LW1's hidden blocks, the trace LW1 alone produced for that block on a world built from the block (`p<NN>-1f/broken-hidden/h<kkk>.pddl` under the LW1 benchmark directory `bench`). A block with no trace, or an empty trace (LW1 made no move), fails without a replay and gets a short row (`block`, `passed`, `why`). It writes one `gw2_p<NN>_h<kkk>.json` per replayed block and a `gw2_p<NN>_summary.json` with every block's row; the row of every replayed block carries the incident fields of `incidents.record`, with a pass as the success.
 
 ```
 python wumpus/replay.py --size 5 --hidden "(:hidden (wumpus-at p3-3) ...)" --trace t.json --out replay.json [--rule-obs] [--vis 1]
@@ -270,7 +270,7 @@ A Wumpus run on the curated console (`--log-level smart`, the default) is told i
 
 The thinking and start-up drawings are the shared `think` and `startup` ones. The sprites are the eight text files `breeze`, `drive`, `fall`, `glitter`, `grab`, `look_down`, `stench` and `wumpus` in `tools/sprites/`, in the format of `tools/sprite_tool.py` (a key, a width, a frame period in milliseconds, a ping-pong flag, a note, and frames of five glyph rows and five colour rows each); `sprite_tool.py assemble` turns the directory into the `console_art` module.
 
-**Pace.** The env is fast (a move takes about 0.02 s headless and 0.2 s in the GUI) and `console_ui` draws an activity only when it lasts 0.3 s, so without a pause no drawing would be seen. `pace` is the least time an action's drawing stays on screen. It is a presentation pause on a terminal that can animate, never in a captured console, and it is counted in `WumpusTask.paced` so that wall times can be corrected (`narrate.paced_s()`; the record's `wall.paced_s`).
+**Pace.** The env is fast (a move takes about 0.02 s headless and 0.2 s in the GUI) and the console (`ConsoleScreen`) draws an activity only when it lasts 0.3 s (`SHOW_AFTER_S` in `console_screen.py`), so without a pause no drawing would be seen. `pace` is the least time an action's drawing stays on screen. It is a presentation pause on a terminal that can animate, never in a captured console, and it is counted in `WumpusTask.paced` so that wall times can be corrected (`narrate.paced_s()`; the record's `wall.paced_s`).
 
 ### `narrate_demo.py`
 
