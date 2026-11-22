@@ -8,10 +8,10 @@ This page documents the data structures used throughout the Semantic Boxels syst
 
 | Category | Types | Modules |
 |----------|-------|---------|
-| Scene representation | `ObjectInfo`, `ObjectShape`, `ObjectSpec`, `SceneConfig`, `CameraObservation`, `ObjectDetection`, `SenseSlice` | `boxel_types.py`, `boxel_env.py`, `perception.py` |
+| Scene representation | `ObjectInfo`, `ObjectShape`, `ObjectSpec`, `SceneConfig`, `CameraObservation`, `ObjectDetection`, `SenseSlice` | `boxel_types.py`, `world_scenes.py`, `perception.py` |
 | Boxel | `BoxelType`, `BoxelData`, `BoxelRegistry`, `OctreeNode` | `boxel_data.py`, `boxel_types.py` |
 | Planning | `RobotConfig`, `Trajectory`, `Grasp` | `streams.py` |
-| Execution | `PickResult`, `ActionResult`, `LookResult`, `RobotModel` | `execution.py`, `look_action.py`, `robot_utils.py` |
+| Execution | `PickResult`, `ActionResult`, `LookResult`, `EpisodeState`, `EpisodeOptions`, `RobotModel` | `execution.py`, `look_action.py`, `episode_state.py`, `robot_utils.py` |
 | Belief | `BeliefState`, the pose belief carried on `BoxelData` | `belief.py`, `pose_belief.py` |
 | Run records | ledger rows, world-eye records, world counts, `EpisodeConfig` | `run_logger.py`, `world_eye.py`, `world_counts.py`, `tampura_bridge/policy.py` |
 
@@ -41,7 +41,7 @@ In the TAMPURA bridge (`tampura_bridge/env_adapter.py`) the object table holds `
 
 ---
 
-### ObjectShape (`boxel_env.py`)
+### ObjectShape (`world_scenes.py`)
 
 An enum defining the supported collision shape types for scene objects.
 
@@ -53,7 +53,7 @@ An enum defining the supported collision shape types for scene objects.
 
 ---
 
-### ObjectSpec (`boxel_env.py`)
+### ObjectSpec (`world_scenes.py`)
 
 A `@dataclass` specifying the physical properties of a single scene object. Used by `SceneConfig` to parameterize object creation. `OBJECT_COLORS` holds seven RGBA colours (red, green, orange, blue, cyan, purple, yellow); the scene presets use them to give every manipulable object its appearance and a name of the form `<colour>_object`, with a numeric suffix when a colour repeats.
 
@@ -76,7 +76,7 @@ A `@dataclass` specifying the physical properties of a single scene object. Used
 
 ---
 
-### SceneConfig (`boxel_env.py`)
+### SceneConfig (`world_scenes.py`)
 
 A `@dataclass` defining a complete scene: which objects to create, where to place them, and randomization controls.
 
@@ -90,8 +90,9 @@ A `@dataclass` defining a complete scene: which objects to create, where to plac
 | `constrain_to_reach` | `bool` | `False` | Restrict random XY sampling to a safe on-table window intersected with a disk around the robot base. |
 | `n_hidden_targets` | `int` | `0` | Number of leading targets placed behind occluders so that they fail the camera's 8-corner visibility check. Each position is raycast-verified at placement, and scene construction raises when no position is found. Requires at least one occluder. |
 | `enable_tray` | `bool` | `False` | Spawn a fixed-base tray as a non-pickable support surface. `--goal find-and-tray-stack` sets it. |
+| `target_extent` | `Optional[float]` | `None` | Declared upper bound in metres on a target's largest full extent: what the agent may know of a target's size before it sees the target. The partition cell size (`world_setup.partition_extent`) counts every target at this size. `None` counts each target at its own size. |
 
-The factory functions `default_scene()`, `mixed_shapes_scene()`, `stack_scene()`, `scalability_scene()`, and `random_pairs_scene()` produce `SceneConfig` instances: see [Scene Environment](Scene_Environment).
+The factory functions `default_scene()`, `mixed_shapes_scene()`, `stack_scene()`, `scalability_scene()`, and `random_pairs_scene()` (all in `world_scenes.py`) produce `SceneConfig` instances: see [Scene Environment](Scene_Environment).
 
 ---
 
@@ -226,8 +227,8 @@ The central container for all boxels in a scene. Provides typed lookup, ID gener
 | Member | Type / Signature | Explanation |
 |--------|------------------|-------------|
 | `boxels` | `Dict[str, BoxelData]` | Primary store, keyed by boxel ID. |
-| `dirty` | `bool` (property) | `True` after a change that leaves the free-space partition stale and before the next `mark_clean()`. `update_after_place` and several execution handlers set it (`add_boxel` and `remove_boxel` do not); `reboxelize_free_space` clears it. |
-| `mark_clean()` | `-> None` | Clears the dirty flag. |
+| `dirty` | `bool` (property) | `True` after a change that leaves the free-space partition stale and before the next `mark_clean()`. `update_after_place` sets it, and so does every code path that moves an OBJECT box or takes a box out outside the registry's methods: the world-integrity check, the AABB refresh, a shadow-fragment shrink, the registration of new detections, the `observe` and `look` re-poses, and `interior_regions` (`add_boxel` and `remove_boxel` do not). The replan step (`plan_or_stop`) re-boxelizes the free space before the planner call when it is set. |
+| `mark_clean()` | `-> None` | Clears the dirty flag. Its only caller is `reboxelize_free_space`. |
 | `generate_id(prefix="boxel")` | `-> str` | Returns `f"{prefix}_{n:03d}"` from one counter shared by all prefixes and increments it. |
 | `add_boxel(boxel)` | `-> str` | Inserts a boxel, auto-assigning an ID by type prefix if empty. Raises `ValueError` when a different OBJECT boxel already claims the same `object_name`. |
 | `get_boxel(boxel_id)` | `-> Optional[BoxelData]` | Retrieves a boxel by ID. |
@@ -235,14 +236,14 @@ The central container for all boxels in a scene. Provides typed lookup, ID gener
 | `get_object_boxels()` / `get_shadow_boxels()` / `get_free_space_boxels()` | `-> List[BoxelData]` | Type-specific shorthands. |
 | `remove_boxel(boxel_id)` | `-> Optional[BoxelData]` | Removes and returns a boxel. Removing a SHADOW boxel writes a `belief` row (`op` = `remove`) to the run ledger. |
 | `get_adjacent_free_boxels(region_min, region_max, exclude_ids=None, tolerance=0.01)` | `-> List[BoxelData]` | Free-space boxels sharing a face with the given AABB. |
-| `update_after_place(free_boxel_id, object_boxel_id, placed_min, placed_max, table_surface_height)` | `-> None` | Consumes a free boxel and re-poses the placed object's boxel after a `place` action. Sets the dirty flag. |
+| `update_after_place(free_boxel_id, object_boxel_id, placed_min, placed_max, table_surface_height)` | `-> None` | Called by the `place` handler: removes the free boxel placed into, sets the object boxel's corners to the placed box and its `on_surface` to `"table"` when the bottom is within 1 cm of the table. Sets the dirty flag, since nothing yet replaces the removed free boxel. |
 | `to_dict()` | `-> dict` | Serializes the registry plus a summary count breakdown. |
 | `save_to_json(filepath)` | `-> None` | Writes the registry to a JSON file. |
 | `load_from_json(filepath)` | `-> BoxelRegistry` | Class method. Loads a registry from JSON. |
 
 The registry is built directly: callers instantiate `BoxelRegistry()` and call `add_boxel()` per boxel.
 
-Two names that appear in planner facts are not registry boxels. `home` (`streams.HOME_PSEUDO_BOXEL`) stands for the declared goal configuration when a task declares one (`config_for_boxel q_home home`). Each M8 observation configuration (a sense-view or look configuration) gets a pseudo-boxel named `view__<config name>` (`observe_views.VIEW_PREFIX`). `_build_init` raises when a registry boxel is named `home` (with a declared goal configuration) or starts with `view__` (with M8 on).
+Two names that appear in planner facts are not registry boxels. `home` (`streams.HOME_PSEUDO_BOXEL`) stands for the declared goal configuration when a task declares one (`config_for_boxel q_home home`). Each M8 observation configuration (a sense-view or look configuration) gets a pseudo-boxel named `view__<config name>` (`observe_views.VIEW_PREFIX`). `_build_init` raises (in `_facts_config_and_home` and `_facts_m8`) when a registry boxel is named `home` (with a declared goal configuration) or starts with `view__` (with M8 on).
 
 ---
 
@@ -348,9 +349,9 @@ A `@dataclass` returned by `handle_look_action`, the handler of the look action 
 
 | Attribute | Type | Default | Explanation |
 |-----------|------|---------|-------------|
-| `continue_` | `bool` | required | `True`: the dispatch loop runs the next action. |
-| `reason` | `str` | required | `look_ok`, `look_not_found`, `look_pose_incomplete`, `look_blocked` or `look_stale_precondition`. |
-| `outcomes` | `Dict[str, str]` | `{}` | Named region to its outcome. |
+| `continue_` | `bool` | required | `True` when the look's unconditional effects hold in the belief: `?o` has a boxel (found in the planned region `?h`, or `?h` is `?o` itself) and its pose is known. The dispatch loop then runs the next action, unless the look registered a body (`registered`), which also ends the plan. |
+| `reason` | `str` | required | `look_ok`, `look_not_found` (`?o` not at `?h`), `look_pose_incomplete` (there, pose not known), `look_blocked` (not continued and `?h` still blocked) or `look_stale_precondition`. |
+| `outcomes` | `Dict[str, str]` | `{}` | Named region to its sense outcome, or `unlocalizable` for a region holding a body the render cannot register. |
 | `hidden` | `Dict[str, float]` | `{}` | Named region to the fraction of it the render left blocked. |
 | `reposed` | `List[str]` | `[]` | Named objects whose pose the look re-measured. |
 | `found_in` | `Optional[str]` | `None` | The region the target was found in. |
@@ -361,6 +362,23 @@ A `@dataclass` returned by `handle_look_action`, the handler of the look action 
 | `pose_known` | `Optional[bool]` | `None` | Whether the look gave the object's pose. |
 
 `reached` (property) is `True` when `stale` is `None`: the precondition held and the look was made.
+
+---
+
+### EpisodeState and EpisodeOptions (`episode_state.py`)
+
+`main()` in `test_full_pipeline.py` makes one `EpisodeState` object, `st`, and hands it to every stage function. The set-up stages run first (`announce_run`, `modes_from_args`, `check_domain_matches_switches`, `build_world`, `first_observation`, `build_registry`, `choose_target_and_goal`, `map_blockers_and_bodies`, `arm_observers`, `build_planner`, `export_initial_problem`, `arm_observe_views`, `start_loop`, `initial_home_readback`); then the loop repeats `plan_or_stop`, `no_plan_ends_episode` and `execute_plan`, which calls `dispatch_step` and its `do_<action>` handler per step, until the goal holds; `judge_success`, `report_episode` and `close_episode` end the episode. A stage binds its results as fields of `st`; what it returns is only control flow (`True` from a loop stage ends the plan or the loop, and `choose_target_and_goal` returns `EARLY_FALSE` when `main()` must return `False` at once). The module imports nothing of the pipeline. No field has a start value, except the three `setup` fields the constructor takes from `main()`'s parameters (`target_name`, `domain_file`, `home_joints`): a stage binds a field, and a read before that raises `AttributeError`.
+
+| Field of `st` | Type | Explanation |
+|---------------|------|-------------|
+| `opts` | `EpisodeOptions` | The parameters of `main()` that are never rebound (`gui`, `run_logger`, `scene_config`, `goal_kind`, `stack_height`, `run_config`, `goal_at_home` and the others the stages read), filled by the constructor. Each holds the object the caller passed, not a copy. |
+| `setup` | `SetupState` | What the set-up stages build: the look, eye and search modes (`modes_from_args`), the robot (`build_world`), the registry, shadow list, occluders and viewer (`build_registry`), the target, goal and stack bookkeeping (`choose_target_and_goal`), the blocker map and body-ID maps (`map_blockers_and_bodies`), the belief, the planner and its target list (`build_planner`), and the boxel centres (`start_loop`). The loop reads and changes it in place. |
+| `counts` | `Counts` | Plan, sense, observe and look counters, observe strikes, per-plan M8, look and boxel-count records, plan times, integrity events. `start_loop` zeroes them. |
+| `hand` | `Hand` | The held body, its boxel and the grasp offset in xy, as the dispatcher verified them: set by a verified pick, cleared on every release and loss. |
+| `arm` | `Arm` | The arm's last read-back configuration and the at-home record (`at_home_ok`, consecutive misses, the read-back counter). |
+| `strikes` | `Strikes` | The give-up and retry counters, bound by `start_loop`: blocked senses and looks, failed picks with their give-up and parole, transit losses, rediscoveries, failed stacks, disturbances (cleared every plan). |
+| `round` | `Round` | What one round of the loop hands from `plan_or_stop` to execution: the plan, the held object's name, and the regions withheld from the planner. |
+| `ending` | `Ending` | Why and how the episode ended: `exit_reason`, `episode_over`, `target_lost_seen`, and `success` and `physics_failures` (set by `judge_success`). |
 
 ---
 
@@ -414,7 +432,7 @@ A pure-Python class (no PyBullet or planner dependencies) tracking the robot's k
 | `get_suspended_shadows()` | Returns the shadow IDs suspended and not yet released. |
 | `is_target_found()` | Returns `True` once `target_found_in` is set. |
 
-The belief state is the bridge between execution and replanning. The replan loop passes `get_known_empty_shadows()` together with `get_parked_shadows()` to the planner, so it does not re-plan sensing for them. Fragments cast for an object that enters the registry during the episode join the belief through `add_shadow`. `target_found_in` records where the target was found; a holding goal ends when the dispatcher's verified held body is the target.
+The belief state is the bridge between execution and replanning. The replan step (`plan_or_stop`) first calls `release_suspended()`, then hands the planner `get_known_empty_shadows()` together with `get_parked_shadows()` as `known_empty_shadows`, so it does not re-plan sensing for them; with `--interior-regions on`, while the target is recorded as seen under a cover, the other unknown regions are withheld the same way (`interior_regions.withheld`) without a change to the belief. It also passes `occluders_moved`. Fragments cast for an object that enters the registry during the episode join the belief through `add_shadow`. `target_found_in` records where the target was found; a holding goal ends when the dispatcher's verified held body is the target.
 
 ---
 
@@ -422,7 +440,7 @@ The belief state is the bridge between execution and replanning. The replan loop
 
 The pose belief says how well the position of an OBJECT boxel is known, in the six pose-belief attributes of `BoxelData`. With M8 on, the planner commits to a pick only when `pose_radius` is within the commit margin (the init fact `obj_pose_known`); otherwise it must observe first. Both sides come from the belief, never from the simulator.
 
-**Setting the radius.** A complete detection (`execution.detection_complete`: at least 6 pixels, the 3 x 3 x 3 lattice of the box all in view, no lattice point hidden by the robot or another registered body) sets `pose_radius` to the sum of three terms: `DETECTION_PIXEL_NOISE_PX` (1 px) times the larger world displacement of one pixel step along the pinch axis and across it; the camera's yaw noise times the larger xy half-extent; and a completion term, zero when the rectangle fit holds, else half the largest difference between the sorted side lengths of the completed footprint and the tracked rigid extents. `YAW_NOISE` is 9.475 degrees for the eye and 0.202 degrees for the wrist camera, and a fitted yaw below its camera's noise is stored as 0. A partial detection leaves the radius unchanged, except at an object's first registration, where it adds half the completion the footprint received to the formula. The slip fix `pose_radius_keep` (on by default) then caps a later radius at the radius of the detection that set the current bound plus the centre shift since: see [Execution Pipeline](Execution_Pipeline).
+**Setting the radius.** A complete detection (`execution_render.detection_complete`: at least 6 pixels, the 3 x 3 x 3 lattice of the box all in view, no lattice point hidden by the robot or another registered body) sets `pose_radius` to the sum of three terms: `DETECTION_PIXEL_NOISE_PX` (1 px) times the larger world displacement of one pixel step along the pinch axis and across it; the camera's yaw noise times the larger xy half-extent; and a completion term, zero when the rectangle fit holds, else half the largest difference between the sorted side lengths of the completed footprint and the tracked rigid extents. `YAW_NOISE` is 9.475 degrees for the eye and 0.202 degrees for the wrist camera, and a fitted yaw below its camera's noise is stored as 0. A partial detection leaves the radius unchanged, except at an object's first registration, where it adds half the completion the footprint received to the formula. The slip fix `pose_radius_keep` (on by default) then caps a later radius at the radius of the detection that set the current bound plus the centre shift since: see [Execution Pipeline](Execution_Pipeline).
 
 **Commit margin.** The smallest pose error a top-down pinch tolerates over the grasp families `sample_grasp` offers for the believed extents: per family `min(gripper_half_open - pinch_half - 2 mm, 0.5 * perp_half)`, with `gripper_half_open` the finger limit (0.04 m). With M9 on and a valid fit the families and spans come from the fitted rectangle.
 
@@ -476,16 +494,19 @@ The kinds the pipeline writes:
 | `at_home_test` | `passed`, `max_abs_err`, `hold_steps`, `consecutive_misses`, `config` | After a move to the declared goal configuration. |
 | `sense_result` | `reason`, `continue_` | After a sense (the fields of `ActionResult`). |
 | `observe_result` | `obj`, `status`, `lost`, `config` | After an `observe`. `status` is `observe_ok` or `observe_incomplete`; the step ends with that status and the loop replans. |
-| `look_reveals` | `config`, `named` | Before a look: the goals the look configuration is certified to reveal. |
+| `look_reveals` | `config`, `named` | After a look, just before its `look_result` row: the regions and objects that the plan's `reveals` facts name for the look configuration (for the centred look, the planned region alone). |
 | `look_result` | `reason`, `continue_`, `obj`, `region`, `config`, `outcomes`, `hidden`, `reposed`, `found_in`, `registered`, `blocked`, `parked` | After a look (the fields of `LookResult`). A look that does not continue the plan, or that registered a body, ends the step as `look_outcome`; a stale precondition ends it as `stale_precondition`. |
 | `place_target` | `boxel`, `target_xy`, `boxel_center_xy` | Before a place, with the commanded target. |
 | `belief` | `region`, `op`, `status`, `channel`, plus provenance detail | On every change to a shadow fragment (below). |
 | `m7_suspension` | `op`, `region`, plus `bodies` and `seconds` (`start`) or `ended_by` (`end`) | When an M7 suspension starts or ends. `ended_by` is `released`, `resuspended`, the region's later status, or `forgotten` when it left the belief. |
+| `sense_discovery` | `body`, `region`, `rediscovery`, `kept`, `recast`, `giveup`, `parked` | With M7 on, once per body a sense finds inside the sensed fragment `region`: whether the body was registered before, its old fragments kept and its fragments cast again, whether its rediscovery give-up stopped the recast, and whether the sensed region was suspended. |
 | `interior_region` | `obj`, `cast`, plus `region`, `min_corner`, `max_corner`, `first_observation` (cast) or `reason` (not cast) | When an object whose class declares a cavity is examined for an interior region: `cast` says whether a region was created. |
+| `seen_under` | `target`, `cover`, `region`, `pixels` | When a detection first puts the target inside the box of a cover that still stands over its interior region: the target is not registered, and the planner is offered that region alone. `pixels` is the detection's pixel count, `null` at the first observation. |
+| `seen_under_released` | `target`, `region`, `reason` | When no plan was found while the planner was offered only that region: the record ends (`reason` is `no_plan`), no record is made for the region again, and every unknown region is on offer. |
 
 `step_end.status` is one of `STEP_END_STATUSES`: `ok` (the only value that lets the dispatcher go on to the next step of the plan), `sense_outcome`, `integrity_replan`, `motion_resolve_failed`, `pick_failure`, `place_failure`, `stack_failure`, `empty_hand`, `stale_precondition`, `home_not_reached`, `observe_ok`, `observe_incomplete`, `look_outcome`, `unlabelled`, `action_failed` and `dead`. `unlabelled` is written only when the dispatcher left a step without saying why, and fails gate G3. `action_failed` (an action that returned not ok) and `dead` (a move into a pit or the wumpus's cell) are written by the Wumpus world only; a bridge run never writes them.
 
-A `belief` row has `region` (the fragment ID), `op` (`add`, `forget`, `status` or `remove`), `status` (`unknown`, `found`, `not_here`, `unresolved`, or `null`) and `channel`. The channel names the observation behind the change, taken from the innermost `provenance()` block: `planned_sense_render`, `sweep_render`, `lost_caster_render`, `strike_park` or `superseded_unrendered`; it is `null` when no call site named one. `BeliefState` writes the rows for additions, status changes and forgotten fragments, `BoxelRegistry.remove_boxel` for each SHADOW boxel that leaves the registry.
+A `belief` row has `region` (the fragment ID), `op` (`add`, `forget`, `status` or `remove`), `status` (`unknown`, `found`, `not_here`, `unresolved`, or `null`) and `channel`. The channel names the observation behind the change, taken from the innermost `provenance()` block: `planned_sense_render`, `planned_look_render`, `sweep_render`, `lost_caster_render`, `strike_park`, `suspension_over` (an M7 suspension whose time is up returns its region to `unknown`) or `superseded_unrendered`; it is `null` when no call site named one. `BeliefState` writes the rows for additions, status changes and forgotten fragments, `BoxelRegistry.remove_boxel` for each SHADOW boxel that leaves the registry.
 
 The TAMPURA bridge adds rows for its episode (`episode`, `driver_clock`, `bridge_timing`, `after_settle`, `main_return_readback`) and for its runtime gates (`gate_phase`, `render`, `plan_call`, `gate_info`, `gate_violation`, `readback_check`, `gate_record`). The Wumpus world writes its own rows beside `plan`, `step` and `step_end` (`wumpus_mission`, `wumpus_think`, `wumpus_action_result`, `wumpus_percept`, `wumpus_result`, `wumpus_files`): see [Wumpus World](Wumpus_World).
 
