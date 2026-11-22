@@ -170,7 +170,7 @@ The algorithm is a **breadth-first octree subdivision**. The root covers the saf
 
 ### `min_resolution` and the Auto-Cell Clamp
 
-The constructor default for `min_resolution` is `0.035` m, but `test_full_pipeline.py` **overwrites it at run time**. It first computes `auto_cell = partition_extent(...) + 0.01` m, then sets the effective resolution by a three-way branch:
+The constructor default for `min_resolution` is `0.035` m, but `build_world` in `world_setup.py` **overwrites it at run time**. It first computes `auto_cell = partition_extent(...) + 0.01` m, then sets the effective resolution by a three-way branch:
 
 | Baseline | `--min-boxel-size` | Effective resolution |
 |----------|--------------------|----------------------|
@@ -178,7 +178,7 @@ The constructor default for `min_resolution` is `0.035` m, but `test_full_pipeli
 | `semantic` | given explicitly | the raw `--min-boxel-size` value (may be finer than `auto_cell`) |
 | `uniform` | not applicable | `max(--uniform-cell-size, auto_cell)` |
 
-`partition_extent(objects, target_extent)` is the largest extent of any object's size: the plane, table, robot, tray and bodies without a size are left out, and an occluder counts at its own size. When the scene declares a class size bound (`SceneConfig.target_extent`), every target counts at that bound instead of its own size, so a hidden target's true size never sets the partition. A scene without a declared bound, and the TAMPURA bridge (whose sizes are already class sizes), count every body at its own size.
+`partition_extent(objects, target_extent)` (also in `world_setup.py`) is the largest extent of any object's size: the plane, table, robot, tray and bodies without a size are left out, and an occluder counts at its own size. When the scene declares a class size bound (`SceneConfig.target_extent`), every target counts at that bound instead of its own size, so a hidden target's true size never sets the partition. A scene without a declared bound, and the TAMPURA bridge (whose sizes are already class sizes), count every body at its own size.
 
 A uniform cell finer than the largest object makes the `boxel_fits` precondition of `place` unsatisfiable, which is why the uniform baseline is clamped to `auto_cell`. The explicit `--min-boxel-size` opt-out lets the semantic baseline produce boxels below `auto_cell` for the anytime-compactness sweep. Every halving of the leaf size adds an octree level along every boundary, so very small values multiply the boundary cells that each re-boxelization produces; the evaluation matrix includes 1 cm and 1 mm leaf sizes (see [Evaluation Framework](Evaluation_Framework)). The resolution actually used is recorded as `effective_min_boxel_size` in the run configuration. Neither knob affects object and shadow boxels, which stay per object and per caster.
 
@@ -222,7 +222,7 @@ The quality score is the ratio of the merged boxel's smallest half-extent to its
 The uniform-grid generator is the **baseline** discretization, selected with `--baseline uniform`. Instead of an adaptive octree, it lays a static uniform 3D lattice of equal cubic cells over the same workspace volume.
 
 - The lattice is precomputed once in the constructor and reused by every `generate()` call.
-- The default `cell_size` is `0.05` m. `test_full_pipeline.py` raises it to `auto_cell` (the largest object AABB + 1 cm) through `set_uniform_cell_size()`, because a uniform cell finer than the largest object would make placement infeasible.
+- The default `cell_size` is `0.05` m. `build_world` in `world_setup.py` sets it to `max(--uniform-cell-size, auto_cell)` through `set_uniform_cell_size()` (`auto_cell` is the partition extent + 1 cm, above), because a uniform cell finer than the largest object would make placement infeasible.
 - `generate()` filters the lattice: a cell is kept as a `FREE_SPACE` boxel only if it overlaps no known boxel. The test is inclusive, as in the octree, so a cell that touches a face is rejected.
 - The uniform baseline **skips cell merging**: merging uniform cubes would defeat the strict static lattice that makes the comparison meaningful.
 
@@ -249,8 +249,8 @@ Before each planner call, after the dirty check, the loop records the object, sh
 `BoxelRegistry` carries a `_dirty` flag (exposed as the `dirty` property):
 
 - **Set** by `update_after_place()` (a `place` action consumed a free boxel) and by these changes to the solids: an object boxel re-posed from an observation (`refresh_object_aabbs`, the wrist observe), a newly registered object, a fragment shrunk by a partial reveal, and any event of the world-integrity monitor.
-- **Checked** at the top of every replan iteration in `test_full_pipeline.py`: if `registry.dirty`, `reboxelize_free_space()` runs before the next `planner.plan()` call.
-- **Cleared** by `mark_clean()` at the end of re-boxelization. The sense handler re-boxelizes directly after `clear_but_empty` and `contains_nontarget`, so the loop-top check then finds the flag clear and skips a second octree and merge pass.
+- **Checked** by `plan_or_stop` in `test_full_pipeline.py`, the stage that opens every replan: if `registry.dirty`, `reboxelize_free_space()` runs before its `planner.plan()` call.
+- **Cleared** by `mark_clean()` at the end of re-boxelization. The sense handler (`_sense_cleared` in `execution.py`) re-boxelizes directly after `clear_but_empty` and `contains_nontarget`, so the check in `plan_or_stop` then finds the flag clear and skips a second octree and merge pass.
 
 ---
 
@@ -332,7 +332,7 @@ The current configuration and `q_home` are tested for every region still to be s
 
 ## Registry Construction
 
-The `BoxelRegistry` ([Core Data Structures](Core_Data_Structures)) is built directly, in two phases of `test_full_pipeline.py`. Phase 2 takes the camera observation (`env.get_camera_observation()`), whose object and shadow boxels `generate_boxels()` builds from the render-based detections. It carves free space around them, merges for the semantic baseline, and tags the free cells with `annotate_free_space_surface()`. Phase 3 instantiates `BoxelRegistry()`, calls `add_boxel()` for every boxel, records the pose belief of the initial registrations (a no-op while all four switches are off), and saves the registry as `boxel_data.json`, which is copied into the run directory. The file is the initial snapshot; the planner reads the live registry.
+The `BoxelRegistry` ([Core Data Structures](Core_Data_Structures)) is built directly, in two steps of `world_setup.py`. `first_observation` takes the camera observation (`env.get_camera_observation()`), whose object and shadow boxels `generate_boxels()` builds from the render-based detections. It carves free space around them, merges for the semantic baseline, and tags the free cells with `annotate_free_space_surface()`. `build_registry` instantiates `BoxelRegistry()`, calls `add_boxel()` for every boxel, records the pose belief of the initial registrations (a no-op while all four switches are off), casts the interior regions with `--interior-regions on`, and saves the registry as `boxel_data.json`, which is copied into the run directory. The file is the initial snapshot; the planner reads the live registry.
 
 The producers assign most IDs. An object boxel's ID is the object's name. The shadow fragments of the initial observation are `shadow_of_<object>`, with a suffix `__NN` when an occluder has several fragments. Free-space cells and fragments cast later get `free_NNN` and `shadow_NNN` from `add_boxel()`. Shadow-to-object links (`created_by_boxel_id`, `created_by_object`, `shadow_boxel_ids`) are set when the fragments are cast, and any object or shadow boxel whose bottom lies within 1 cm of the table is tagged `on_surface = "table"`. `add_boxel()` refuses a second OBJECT boxel for an `object_name` that another boxel already holds, and `remove_boxel()` writes a ledger row when a shadow fragment leaves.
 
