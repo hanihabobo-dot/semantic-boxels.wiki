@@ -24,9 +24,14 @@ With none of the three switches given, the look, eye and interior modules change
 | `look_views.py` | Chooses viewpoints for the boxel look and computes what each view reveals and what hides it. | `LookViews`, `LookGoal`, `Cert`, `Reveal`, `camera_pose`, `region_goal`, `object_goal` |
 | `look_action.py` | The executor side of `look`: checks the precondition, renders once, writes the effects. | `handle_look_action`, `check_preconditions`, `LookResult`, `LOOK_SPEC`, `CENTRED_SPEC` |
 | `observe_views.py` | The wrist-camera configurations (M8). The centred look takes its configurations from here. | `ObserveViews.look_configs`, `look_candidates`, `look_at_pose`, `look_cell_side` |
+| `pipeline_args.py` | The command line: the flags `--look`, `--eye`, `--eye-start-joints` and `--interior-regions`. | `parse_pipeline_args` |
+| `test_full_pipeline.py` | The episode: reads the switches, plans, and runs the `look` branch of the loop. | `modes_from_args`, `check_domain_matches_switches`, `plan_or_stop`, `do_look` |
+| `world_setup.py` | The world stages: the arm's start configuration, the first image, the unseen regions and the interior regions of the first observation. | `build_world`, `first_observation`, `build_registry` |
+| `planner_setup.py` | The planner stages: the planner's camera and the look's viewpoints. | `build_planner`, `arm_observe_views` |
 | `pddlstream_planner.py` | Emits the look facts in the init state. | `_look_for`, `_look_facts`, `_look_facts_centred` |
 | `streams.py` | `region_reach_aim` and its use in the kin stream. | `BoxelStreams.region_reach_aim`, `contact_target` |
-| `execution.py` | Arm-camera judgement of what an image may say about a body, and the interior-region bookkeeping. | `frame_judgement`, `register_new_detections`, `refresh_object_aabbs` |
+| `execution.py` | Registration of new detections, the refresh of object boxes, and the interior-region bookkeeping. | `register_new_detections`, `refresh_object_aabbs` |
+| `execution_render.py` | Arm-camera judgement of what an image may say about a body. | `frame_judgement` |
 | `interior_regions.py` | Interior regions: declaration, casting, status rule, "seen under a cover" records. | `configure`, `cast_for`, `cast_first_observation`, `standing_cover_of`, `withheld`, `release` |
 | `shadow_calculator.py` | An optional cap on fragment side. | `max_fragment_side`, `_cap_fragments` |
 | `tools/eye_render_audit.py` | Checks that every render of an `--eye arm` episode is the wrist camera at its forward kinematics. | `wrist_rule` |
@@ -45,23 +50,23 @@ With `--eye arm` the overview camera of the pipeline is the camera on the Panda'
 
 | Flag | Values | Default | Meaning |
 |------|--------|---------|---------|
-| `--eye` | `fixed`, `arm` | `fixed` | Which camera is the overview camera. Defined in `run_logger.py` and in `tampura_bridge/run_bridge_on_finddice.py`. |
-| `--eye-start-joints` | seven joint angles in radians, comma separated | empty | The start configuration of `--eye arm`; it also becomes `q_home`. Defined in `run_logger.py` only. |
+| `--eye` | `fixed`, `arm` | `fixed` | Which camera is the overview camera. Defined in `pipeline_args.py` and in `tampura_bridge/run_bridge_on_finddice.py`. |
+| `--eye-start-joints` | seven joint angles in radians, comma separated | empty | The start configuration of `--eye arm`; it also becomes `q_home`. Defined in `pipeline_args.py` only. |
 | `-Eye` (`run.ps1`) | `fixed`, `arm` | empty | `run boxels -Look boxel -Eye arm` and `run tampura -Look boxel -Eye arm` pass `--eye arm`; `-Eye fixed` passes nothing. The launcher refuses `-Eye arm` without `-Look`. |
 
-`arm_eye.check_mode(eye, look_mode)` is the rule: `--eye` must be `fixed` or `arm`, and `arm` needs `--look boxel` or `--look centred`, because `sense` is the fixed camera's action and without a look nothing in the domain could put the arm camera anywhere. `main()` in `test_full_pipeline.py` calls it while it reads the switches, before the scene is built.
+`arm_eye.check_mode(eye, look_mode)` is the rule: `--eye` must be `fixed` or `arm`, and `arm` needs `--look boxel` or `--look centred`, because `sense` is the fixed camera's action and without a look nothing in the domain could put the arm camera anywhere. `modes_from_args` in `test_full_pipeline.py` calls it while it reads the switches, before the scene is built.
 
-Refused combinations: `--eye arm` without `--look boxel` or `--look centred` (`check_mode`, and the launcher); any look with `--m8 off` (`main()` and `look_domain.domain_file` raise); `--eye-start-joints` that is not seven comma-separated numbers (`parse_joints`) or that differs from the caller's home joints; a start configuration whose pose touches a task body (`place_arm`). `--eye-start-joints` is read only under `--eye arm`.
+Refused combinations: `--eye arm` without `--look boxel` or `--look centred` (`check_mode`, and the launcher); any look with `--m8 off` (`modes_from_args` and `look_domain.domain_file` raise); `--eye-start-joints` that is not seven comma-separated numbers (`parse_joints`) or that differs from the caller's home joints; a start configuration whose pose touches a task body (`place_arm`). `--eye-start-joints` is read only under `--eye arm`.
 
 ### The start configuration
 
-The start configuration is `q_home`: the arm starts there and returns there. `main()` takes it from the first of these that is set:
+The start configuration is `q_home`: the arm starts there and returns there. `modes_from_args` takes it from the first of these that is set:
 
 1. `--eye-start-joints` (parsed by `arm_eye.parse_joints`, which requires one angle per arm joint).
 2. The caller's `home_joints` (the find_dice bridge passes TAMPURA's `DEFAULT_ARM_POS`).
 3. `arm_eye.TAMPURA_HOME_JOINTS`, a literal copy of TAMPURA's home joints, used on our own tabletop scenes.
 
-If both `--eye-start-joints` and the caller's `home_joints` are given and differ, `main()` raises. In a world of our own, `arm_eye.place_arm` resets the arm to the start configuration in the executing client and in the plan twin, holds it there with position control (force `ARM_HOLD_FORCE` = 240), and raises `ValueError` if the pose touches a task body. In an adopted world (the TAMPURA bridge) `place_arm` moves nothing: the arm already stands at its home.
+If both `--eye-start-joints` and the caller's `home_joints` are given and differ, `modes_from_args` raises. In a world of our own, `arm_eye.place_arm` resets the arm to the start configuration in the executing client and in the plan twin, holds it there with position control (force `ARM_HOLD_FORCE` = 240), and raises `ValueError` if the pose touches a task body. In an adopted world (the TAMPURA bridge) `place_arm` moves nothing: the arm already stands at its home.
 
 ### How the eye pose follows the arm
 
@@ -72,9 +77,9 @@ The camera pose is the hand's forward kinematics times the declared wrist mount 
 | `start_camera(robot_id, client)` | The env's observation-camera attributes (`camera_position`, `camera_target`, `camera_up`, `fov`, `image_width`, `image_height`, `near_plane`, `far_plane`) for the arm camera at the arm's current joints. |
 | `use_start_view(env)` | Sets those attributes on the env and the shadow calculator's own copy of the camera position. |
 | `follow_arm(env)` | Replaces the env instance's `_view_and_projection_matrices` with a version that calls `use_start_view` first. Every env render (`detect_objects`, `get_camera_observation`, `refresh_debug_camera_views`, and every caller that renders with the env's matrices) therefore takes the arm camera where the arm stands. Marks the env. |
-| `following(env)` | True on an env `follow_arm` marked. The one name through which every path outside `main()` reads the switch. |
+| `following(env)` | True on an env `follow_arm` marked. Code that holds the env but not the episode state (`execution.py`, `execution_render.py`) reads the switch through this name; the episode's own stages read the episode state's `eye`. |
 
-The order in `main()` is: `place_arm`, the 50-step settle, `use_start_view` (the first image's camera), `follow_arm`.
+The order in `build_world` (`world_setup.py`) is: `place_arm`, the 50-step settle, `use_start_view` (the first image's camera), `follow_arm`.
 
 ### What each mode feeds
 
@@ -83,16 +88,16 @@ The order in `main()` is: `place_arm`, the 50-step settle, `use_start_view` (the
 | First image and every `detect_objects` render | Fixed scene camera. | Arm camera where the arm stands. |
 | Shadow casting from the first scan | The fixed camera's position. | The arm camera at the start configuration. A body registered later casts from the camera of the image that saw it (`arm_eye.view_pose` of that render's view matrix). |
 | Part of the table the image does not show | Nothing (the fixed camera sees the table). | Hidden regions `unseen_NNN` (below). |
-| Blocker census (`compute_shadow_blockers`) | Runs at start and after a place or registration. | Not run, anywhere (`main()`, the place handler and `register_new_detections` each skip it). A look mode reads none of the census map; the look facts name what hides a view per configuration. |
+| Blocker census (`compute_shadow_blockers`) | Runs at start, after a place, and after a registration or an integrity event. | Not run, anywhere (`map_blockers_and_bodies`, `do_place`, `world_integrity_check` and `register_new_detections` each skip it). A look mode reads none of the census map; the look facts name what hides a view per configuration. |
 | Planner's `camera_pos` | The env's camera position. | `None`. The camera-dependent init facts (`placement_hides`, the placement view blocks) are not emitted, and the sense gate's hide test (`test_target_can_hide_in_shadow`) falls back to its box test. |
 | Checks after an action (release check, refresh, re-aim, lost check, registration) | Judged on the fixed camera's image as in [Execution Pipeline](Execution_Pipeline). | Judged only on what the image holds wholly (next subsection). |
 | `sense` and `observe` | Available unless a look is on. | Not available (a look is required). |
 
-With `--look` and `--eye fixed` the census runs and `camera_pos` is kept, but the init state omits `is_shadow`, `blocks_view_at` and the placement view blocks, which belong to `sense` (`pddlstream_planner._build_init`, `look_on`).
+With `--look` and `--eye fixed` the census runs and `camera_pos` is kept, but the init state omits `is_shadow`, `blocks_view_at`, the placement view blocks and the `(boxel_fits ?o ?shadow)` facts, which belong to `sense` (the `look_on` tests in `pddlstream_planner._facts_registry`, `_facts_view_blocking` and `_facts_boxel_fits`, which `_build_init` calls).
 
 ### Judging only what an image holds wholly
 
-With the arm camera a body may stand partly or wholly outside the image. `execution.frame_judgement(view, bd, det)` decides what a check after an action may say about a registered body `bd`, given the render's view matrix and the body's detection `det`:
+With the arm camera a body may stand partly or wholly outside the image. `execution_render.frame_judgement(view, bd, det)` decides what a check after an action may say about a registered body `bd`, given the render's view matrix and the body's detection `det`:
 
 | Verdict | Condition | Effect |
 |---------|-----------|--------|
@@ -106,7 +111,7 @@ The same rule applies in the release check after a place (an object whose two de
 
 ### The part of the table the first image does not show
 
-With `--eye arm`, `main()` adds hidden-region boxels for the part of the table the first image does not show, before free space is generated, so free space at the table top is made only where the image showed the table (`arm_eye.unseen_boxels`).
+With `--eye arm`, `first_observation` (`world_setup.py`) adds hidden-region boxels for the part of the table the first image does not show, before free space is generated, so free space at the table top is made only where the image showed the table (`arm_eye.unseen_boxels`).
 
 - The window is the safe table window (`_SAFE_TABLE_X_RANGE`, `_SAFE_TABLE_Y_RANGE`), tiled from its corner into fine cells of side at most `UNSEEN_FINE_SIDE_M` = 0.05 m (`unseen_fine_cells`).
 - A cell counts as seen only when its whole box, from the table top to the height of `streams.NOMINAL_HIDDEN_EXTENTS[2]` (the class prior of a hidden target) above it, lies in the image with the 8 px margin. A cell the image edge cuts counts as unseen.
@@ -130,10 +135,10 @@ Bodies inside the image hide what is behind them; that part is done by the shado
 
 | Flag | Values | Default | Meaning |
 |------|--------|---------|---------|
-| `--look` | `off`, `on`, `boxel`, `centred` | `off` | `on` is the same as `boxel`. Defined in `run_logger.py` and `tampura_bridge/run_bridge_on_finddice.py`. |
+| `--look` | `off`, `on`, `boxel`, `centred` | `off` | `on` is the same as `boxel`. Defined in `pipeline_args.py` and `tampura_bridge/run_bridge_on_finddice.py`. |
 | `-Look` (`run.ps1`) | `boxel`, `centred`, `on` | empty | `run boxels -Look boxel` and `run tampura -Look boxel` pass `--look boxel`. |
 
-`look_domain.mode_of` maps a flag value to `off`, `boxel` or `centred`. A look needs `--m8 on`: `main()` raises `ValueError` otherwise, because the look builds on M8's pose-gated pick (`obj_pose_known`). `main()` also raises if the loaded domain file does not match `--look`.
+`look_domain.mode_of` maps a flag value to `off`, `boxel` or `centred`. A look needs `--m8 on`: `modes_from_args` raises `ValueError` otherwise, because the look builds on M8's pose-gated pick (`obj_pose_known`). `check_domain_matches_switches` also raises if the loaded domain file does not match `--look`.
 
 ### The generated domains
 
@@ -205,16 +210,16 @@ It requires an empty hand, the arm at `?q`, and `look_config ?q ?h`; it achieves
 
 The init also omits `is_shadow`, `is_object` and `is_tray` (the look domain declares none of them) and raises `ValueError` if it emits a predicate the look domain does not declare.
 
-**Boxel look (`LookViews.facts` in `look_views.py`).** `main()` builds `LookViews` from the M8 plan-twin helper (`ObserveViews`), with the planner's reach test `streams.ee_reachable`. For each goal (a region, or an object grown in x and y by its pose radius, capped at `LOOK_OBJECT_GROW_MAX_M` = 0.04 m) it certifies camera poses inside free-space boxels in two stages with no randomness:
+**Boxel look (`LookViews.facts` in `look_views.py`).** `arm_observe_views` in `planner_setup.py` builds `LookViews` from the M8 plan-twin helper (`ObserveViews`), with the planner's reach test `streams.ee_reachable`. For each goal (a region, or an object grown in x and y by its pose radius, capped at `LOOK_OBJECT_GROW_MAX_M` = 0.04 m) it certifies camera poses inside free-space boxels in two stages with no randomness:
 
 1. Stage 1, analytic. Candidate positions on a 2 x 2 lattice in x and y (`LOOK_LATTICE_FRACTIONS` = 0.25, 0.75) inside the boxel, inset by `LOOK_INSET_M` = 0.015 m, at two heights within a band of `LOOK_BAND_CLEARANCE_M` = 0.12 m over the highest believed body near the position up to `LOOK_BAND_TOP_M` = 0.45 m over the table, plus the point over the goal projected into the boxel. Per position, orientations at tilts `LOOK_TILTS` = 0, 20 and 35 degrees from straight down and wrist yaws `LOOK_YAWS` = 0 and 90 degrees, and (with `LOOK_AT_CENTRE`) a pose aimed at the goal's centre. Candidates the arm cannot reach are dropped. Each is scored by projecting the goal's ray endpoints into the camera and testing the believed boxes.
 2. Stage 2, the executor's rule. The best `LOOK_TRIES` = 3 candidates in score order get IK, a collision check and one wrist render in the plan twin; the first whose render shows the goal passes. That render names every region and object the view covers.
 
-Up to `LOOK_BOXELS_PER_GOAL` = 2 viewpoint boxels with a clear view are kept per goal, trying at most `LOOK_BOXELS_RANKED` = 4 boxels ranked by distance to the goal. The configuration the arm stands in is also certified, so a look from where it stands needs no move. A configuration is named `look_<goal>_<boxel>_<digest of joints>`. A region is revealed when its worst sense slice loses at most `SENSE_MARGINAL_BLOCKED_FRACTION` of its endpoints; an object needs every lattice point in the frame (8 px margin) and unhidden. A body standing in or at a region is seen at the endpoints inside its believed box (grown by `LOOK_CONTENT_TOL_M` = 5 mm) and hides the ones behind it. The facts emitted per certified `q` in boxel `v` are `(Config q)`, `(config_for_boxel q v)`, `(reveals q r)` and `(blocks_look_at x b q r)`, where `x` is a registered body that currently hides part of the view (`b` its own boxel) or would if placed at an on-surface free cell `b` within reach.
+Per goal the boxels are tried in order of distance to the goal, at most `LOOK_BOXELS_RANKED` = 4, until `LOOK_BOXELS_PER_GOAL` = 2 of them give a clear view; once one does, a further viewpoint is kept only if its view is clear too. The configuration the arm stands in is also certified, so a look from where it stands needs no move. A configuration is named `look_<goal>_<boxel>_<digest of joints>`. A view reveals a goal when, in the goal's worst slice, the endpoints outside the frame or behind a surface that is no registered body (the robot, a support) are at most `SENSE_MARGINAL_BLOCKED_FRACTION` of a region's sense slice, or none of an object's lattice (which also needs the 8 px margin). A registered body in front of the goal does not withdraw the reveal: it becomes a `blocks_look_at` fact, and `look_clear` holds only once no such body stands there. A body standing in or at a region is seen at the endpoints inside its believed box (grown by `LOOK_CONTENT_TOL_M` = 5 mm) and hides the ones behind it. The facts emitted per certified `q` in boxel `v` are `(Config q)`, `(config_for_boxel q v)`, `(reveals q r)` and `(blocks_look_at x b q r)`, where `x` is a registered body that currently hides part of the view (`b` its own boxel; only as many bodies as must move to bring the view within tolerance) or would if placed at an on-surface free cell `b` within reach.
 
 A view whose executed image did not give an object's pose is withdrawn for that object (`LookViews.refute`), as the centred look removes its own configuration.
 
-**Centred look (`ObserveViews.look_configs`).** For a registered body, the configurations are the M8 ones: the camera straight over the box centre at 0.20 or 0.30 m over its top, at wrist yaw 0 or 90 degrees, with IK, no collision, the whole box in the image with 8 px to spare and no lattice point hidden by another body. For a region, `_look_facts_centred` also tries the camera at standoffs 0.20, 0.30, 0.40 and 0.50 m, at horizontal offsets 0, 0.15, 0.25 and 0.35 m from the centre (toward the robot base or to either side), aimed at the centre, and keeps the first `CENTRED_REGION_MAX_CONFIGS` = 4 passing poses in that order. Why each pose did or did not pass is logged (`explain_notes`).
+**Centred look (`ObserveViews.look_configs`).** For a registered body, the configurations are the M8 ones: the camera straight over the box centre at 0.20 or 0.30 m over its top, at wrist yaw 0 or 90 degrees, with IK, no collision, the whole box in the image with 8 px to spare and no lattice point hidden by another body. For a region, `_look_facts_centred` also tries the camera at standoffs 0.20, 0.30, 0.40 and 0.50 m, at horizontal offsets 0, 0.15, 0.25 and 0.35 m from the centre (toward the robot base or to either side), aimed at the centre, and keeps the first `CENTRED_REGION_MAX_CONFIGS` = 4 passing poses in that order. For a goal with no passing pose the log says why each pose tried failed (`explain_notes`).
 
 ### Executor side
 
@@ -225,23 +230,23 @@ A view whose executed image did not give an object's pose is withdrawn for that 
 3. **Named regions.** The regions and objects the render may write are those of the plan's own `(reveals ?q r)` facts for this `?q` (the centred look: `?h` alone). Each named region is judged for the mission target by `sense_shadow_from_render`, plus one rule: a body standing in or at the region is seen where it stands and hides what is behind it, so a region not shown beyond the sense tolerance is `still_blocked`. Outcomes: found (the target is registered at its wrist detection and the region marked found), seen empty (the fragment leaves the registry and is marked not found), `contains_nontarget` (removed only if what stands in it can be registered, else `unlocalizable` and blocked), or `still_blocked`.
 4. **Named objects.** A named object the render shows completely is re-posed (`pose_belief.record_detection`, the A rule: the box keeps its size and moves to the detection).
 5. **Monitor rule M-1.** `register_new_detections` registers any body the render shows that has no boxel.
-6. **Strikes.** A named region still blocked takes a strike; at `STRIKE_PARK` = 3 it is parked as unresolved. An interior region whose cover still stands over it takes no strike unless it is the planned `?h`.
+6. **Strikes.** A named region still blocked (or `unlocalizable`) takes a strike; at `STRIKE_PARK` = 3 it is parked as unresolved. An interior region whose cover still stands over it takes no strike unless it is the planned `?h`.
 7. **Continue or replan.** The plan goes on when `?o` is believed at `?h` and its pose is known. Otherwise `LookResult.reason` is `look_not_found`, `look_pose_incomplete` or `look_blocked`, and the loop replans.
 
-Loop rules in `main()` (the `look` branch): a look that registered a body the belief did not hold ends the plan for a replan; a look that registered nothing goes on. After a `look_pose_incomplete` look the view is withdrawn (the boxel look) or its configuration removed (the centred look), and three such looks park the object until its box moves. A centred look that left `?h` blocked removes its configuration. Every look writes the ledger rows `look_reveals` and `look_result`, and the step ends with status `look_outcome` or `stale_precondition`.
+Loop rules in `do_look` (`test_full_pipeline.py`, the `look` step of the plan's execution). Every look writes the ledger rows `look_reveals` and `look_result`. A stale precondition ends the plan (step status `stale_precondition`). A look that does not continue ends the plan (status `look_outcome`): after `look_pose_incomplete` the view is withdrawn (the boxel look) or its configuration removed (the centred look), and three such looks park the object until its box moves; a centred look that left `?h` blocked removes its configuration. A look that continues but registered a body the belief did not hold also ends the plan (status `look_outcome`); one that registered nothing goes on with the plan (status `ok`). Each plan that ends here is followed by a replan.
 
 ### Not covered
 
 - The look does not write what `sense` and `observe` wrote beyond the named regions: other fragments a render clears, bodies the plan did not name, the partial shrink of a blocked fragment, the free-space partition. These stay with the loop's other rules (strikes, the integrity monitor, M-1).
-- The look judges a region with the sense grid, whose lowest layer lies `SENSE_LOW_SLICE_OFFSET` = 0.02 m above the region's base. A target lower than that (the find_dice die is 17.8 mm tall) stands under every grid point and hides none, so the look itself can judge its region empty; the body is registered only if M-1 registers it from the render's detections. The test `tests/test_look_small_target.py` pins this outcome for a target of the die's height, marks the right outcome (found in its region) as a strict expected failure, and checks that a 35 mm target is found. `look_action.py` does not use the interior-region detection rule below.
-- `ShadowCalculator.max_fragment_side` (cut every fragment longer than the cap into cells) exists, and `observe_views.look_cell_side()` computes the side one look holds (0.85 of the image's short side at the lowest standoff, less the margins). `main()` does not set the cap: it is `None` in every run, and regions are not cut to a look's size.
+- The look judges a region with the sense grid, whose lowest layer lies `SENSE_LOW_SLICE_OFFSET` = 0.02 m above the region's base (half the region's height for a region under 4 cm). A target lower than that (the find_dice die is 17.8 mm tall) stands under every grid point and hides none, so the look itself can judge its region empty; the body is registered only if M-1 registers it from the render's detections. The test `tests/test_look_small_target.py` pins this outcome for a target of the die's height, marks the right outcome (found in its region) as a strict expected failure, and checks that a 35 mm target is found. `look_action.py` does not use the interior-region detection rule below.
+- `ShadowCalculator.max_fragment_side` (cut every fragment longer than the cap into cells) exists, and `observe_views.look_cell_side()` computes the side one look holds (0.85 of the image's short side at the lowest standoff, less the margins). No code outside the tests sets the cap: it is `None` in every run, and regions are not cut to a look's size.
 - The look is not available together with a held object: `handempty` is a precondition.
 
 ---
 
 ## Interior Regions
 
-**Off by default.** A hiding region is normally the space behind an object as the camera sees it ([Spatial Reasoning](Spatial_Reasoning)); an OBJECT boxel is solid, so the space its box takes is no hiding place. With `--interior-regions on`, an object whose class is declared to have a cavity that holds a target class owns one more hiding region, of kind `interior`: the space under it. With `--interior-regions off` (the default) `interior_regions.ENABLED` is `False` and the module does nothing. `main()` sets the switch from the flag at the start of every run (`interior_regions.configure`), which also clears the run's records. The flag exists in `run_logger.py` and in `tampura_bridge/run_bridge_on_finddice.py`; `run.ps1` has no parameter for it.
+**Off by default.** A hiding region is normally the space behind an object as the camera sees it ([Spatial Reasoning](Spatial_Reasoning)); an OBJECT boxel is solid, so the space its box takes is no hiding place. With `--interior-regions on`, an object whose class is declared to have a cavity that holds a target class owns one more hiding region, of kind `interior`: the space under it. With `--interior-regions off` (the default) `interior_regions.ENABLED` is `False` and the module does nothing. `main()` sets the switch from the flag at the start of every run (`interior_regions.configure`), which also clears the run's records. The flag exists in `pipeline_args.py` and in `tampura_bridge/run_bridge_on_finddice.py`; `run.ps1` has no parameter for it.
 
 ### Declaration
 
@@ -262,10 +267,10 @@ Loop rules in `main()` (the `look` branch): a look that registered a body the be
 - Bounds (`region_bounds`): the cavity's footprint centred on the object's estimated box, from the table top to the cavity's height (never above the box's top).
 - The region is a SHADOW boxel with `region_kind = 'interior'`, id `interior_of_<object>` (a suffix `__NN` when the carve leaves several parts, `__rK` on a name clash), `created_by_boxel_id` the object, `on_surface = 'table'`.
 - It is carved against every OBJECT box except its cover's and every existing SHADOW fragment, so a point belongs to at most one hiding region; carve remainders under 1 cm wide are not kept.
-- It is wired as a lateral fragment: registry, belief (`unknown`), the planner's facts, the sense and its grid, the kin stream. The cover's `interior_boxel_ids` lists it (not `shadow_boxel_ids`, which the rediscovery cleanup and the lost-object retirement walk). Its entry in `shadow_occluder_map` is the cover. It is a fixed region of space: when the cover is moved the region stays where it was. It is searched by moving the cover away and looking.
+- It is wired as a lateral fragment: registry, belief (`unknown`), the planner's facts, the sense and its grid, the kin stream. The cover's `interior_boxel_ids` lists it (not `shadow_boxel_ids`, which the rediscovery cleanup and the lost-object retirement walk). A region cast after the first observation gets the cover as its entry in `shadow_occluder_map`; at the first observation the blocker census fills the entry as for any fragment (with `--eye arm`, no census runs and there is none). It is a fixed region of space: when the cover is moved the region stays where it was. It is searched by moving the cover away and looking.
 - No domain, planner or sense change is needed.
 
-`cast_for` runs at three places: the first observation (`cast_first_observation`, in `main()` before the shadow list is taken), `register_new_detections`, and the sense's discovery of a body (both with `first_observation=False`).
+`cast_for` runs at three places: the first observation (`cast_first_observation`, in `build_registry` before the shadow list is taken), `register_new_detections`, and the sense's discovery of a body (`_register_discovered_bodies`; both with `first_observation=False`).
 
 ### Status rule
 
@@ -273,7 +278,7 @@ At the first observation every such region is unknown. At a later registration o
 
 ### Seen under a cover
 
-A detection of the target inside the box of a cover that still stands over its interior region is no pose the robot can use: no wrist look sees it and no grasp reaches it. It is not registered as an object. `interior_regions` records the target as seen under that cover (`note_seen_under`, ledger row `seen_under`), and while the record holds, `main()` offers the planner that one region: the other unknown regions are withheld through `known_empty_shadows` (`withheld`; the belief itself is not changed). At the first observation `_take_out_covered_targets` removes such a target from the registry before the regions are cast. If no plan binds through that region, the record ends for good (`release`) and every unknown region is on offer again. A record also ends when the target has its own boxel or the region has left the belief or its status is not `unknown`.
+A detection of the target inside the box of a cover that still stands over its interior region is no pose the robot can use: no wrist look sees it and no grasp reaches it. It is not registered as an object. `interior_regions` records the target as seen under that cover (`note_seen_under`, ledger row `seen_under`), and while the record holds, `plan_or_stop` offers the planner that one region: the other unknown regions are withheld through `known_empty_shadows` (`withheld`; the belief itself is not changed). At the first observation `_take_out_covered_targets` removes such a target from the registry before the regions are cast. If `plan_or_stop` finds no plan while regions are withheld and nothing is held, `main()` ends the record for good (`release`) and plans again with every unknown region on offer, instead of ending the episode. A record also ends when the target has its own boxel or the region has left the belief or its status is not `unknown`.
 
 ### With the sense
 
@@ -306,7 +311,7 @@ With a look, `standing_cover_of(registry, region)` returns an interior region's 
 | `tampura_bridge/env_adapter.py` | Sets `cavity` on the five cup classes from `task_spec.HOLLOW_CAVITY` (used only with `--interior-regions on`). |
 | `tampura_bridge/tests/test_arm_eye_home.py` | Checks `arm_eye.TAMPURA_HOME_JOINTS` against TAMPURA's `DEFAULT_ARM_POS`. |
 | `tools/gen_bridge_domain.py` | `--look` and `--look-centred` write the look domains; `--check` tests that each file is current. |
-| `tools/bridge_gates.py` | G10 regenerates both look domains and compares; a ledger row naming a look domain is compared with the regenerated look domain's SHA. G3 accepts the step status `look_outcome`. G5 accepts the belief channel `planned_look_render` only for a region named in that step's `look_reveals` row. G15L requires each look step to have its `look_reveals` and `look_result` rows. |
+| `tools/bridge_gates.py` | G10 regenerates both look domains and compares; a run's `domain` ledger row whose switches record a look is compared with the SHA of that mode's regenerated look domain. G3 accepts the step status `look_outcome`. G5 accepts the belief channel `planned_look_render` only for a region named in that step's `look_reveals` row. G15L requires each look step to have its `look_reveals` and `look_result` rows. |
 
 In an adopted world the arm already stands at TAMPURA's home, so `--eye arm` starts there and `arm_eye.place_arm` moves nothing. The planner's home configuration `q_home` is then the start configuration of the run.
 
@@ -320,6 +325,7 @@ In an adopted world the arm already stands at TAMPURA's home, so `--eye arm` sta
 | `tests/test_eye_switch.py` | The flag and its rule, the start configuration, the first image pixel for pixel, the unseen regions, `main()` driven up to the first plan-twin sync, the launcher; with `--eye fixed` none of it runs. |
 | `tests/test_eye_follow.py` | After the first image every env render is the wrist camera at the arm's pose; `frame_judgement` cases and the checks that use it; a body registered later casts from the camera that saw it; `view_pose` and `in_frame`; the render audit's rule and hook. |
 | `tests/test_eye_wiring.py` | Source-level checks: the follow is installed once under `--eye arm`, the planner gets no camera, no census runs, the bridge passes `--eye arm` only, the gate's empty matrices, the launcher. |
+| `tests/test_eye_images.py` | The eye images (`eye_<k>_camera.png`, `eye_<k>_gui.png`) are written only with `--save-screenshots on` (default `off`), and `BOXEL_EYE_IMAGES=0` in the environment vetoes them even then (`world_eye.images_wanted`). |
 | `tests/test_look_domain.py` | The generated boxel look domain is current and tight, and PDDLStream plans with it. |
 | `tests/test_look_centred.py` | The centred domain, `CENTRED_SPEC` against the PDDL, the planner's centred init, the handler on a synthetic scene, and `ObserveViews.look_configs` with standoffs, offsets and `max_configs`. |
 | `tests/test_look_correspondence.py` | `LOOK_SPEC` against the PDDL atom for atom; the init emits only declared predicates; the handler's before and after state against the spec. |
