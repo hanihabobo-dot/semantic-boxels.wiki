@@ -22,6 +22,8 @@ graph TD
     end
     subgraph spatial["Perception & spatial reasoning"]
         boxel_env["boxel_env.py"]
+        world_scenes["world_scenes.py"]
+        world_placement["world_placement.py"]
         perception["perception.py"]
         shadow_calculator["shadow_calculator.py"]
         free_space["free_space.py"]
@@ -45,13 +47,23 @@ graph TD
     end
     subgraph exec["Execution & orchestration"]
         test_full_pipeline["test_full_pipeline.py"]
+        episode_state["episode_state.py"]
+        world_setup["world_setup.py"]
+        planner_setup["planner_setup.py"]
+        episode_goals["episode_goals.py"]
         execution["execution.py"]
+        execution_hand["execution_hand.py"]
+        execution_render["execution_render.py"]
         look_action["look_action.py"]
         belief["belief.py"]
     end
     subgraph observers["Observers & console"]
         run_logger["run_logger.py"]
+        pipeline_args["pipeline_args.py"]
         console_ui["console_ui.py"]
+        console_phrases["console_phrases.py"]
+        console_screen["console_screen.py"]
+        console_narration["console_narration.py"]
         console_art["console_art.py"]
         console_audio["console_audio.py"]
         telemetry["telemetry.py"]
@@ -73,6 +85,9 @@ graph TD
     boxel_env --> uniform_grid
     boxel_env --> visualization
     boxel_env --> telemetry
+    boxel_env --> world_scenes
+    boxel_env --> world_placement
+    world_placement --> world_scenes
     boxel_data --> run_logger
     shadow_calculator --> boxel_data
     free_space --> boxel_data
@@ -109,6 +124,13 @@ graph TD
     execution -.-> observe_views
     execution --> arm_eye
     execution --> interior_regions
+    execution --> execution_hand
+    execution --> execution_render
+    execution_hand --> robot_utils
+    execution_render --> boxel_data
+    execution_render --> perception
+    execution_render --> pose_belief
+    execution_render --> arm_eye
     arm_eye --> boxel_data
     arm_eye --> robot_utils
     interior_regions --> boxel_data
@@ -141,8 +163,36 @@ graph TD
     test_full_pipeline --> world_counts
     eval_runner --> world_counts
     run_logger --> console_ui
-    console_ui -.-> console_art
-    console_ui -.-> console_audio
+    run_logger --> pipeline_args
+    console_ui --> console_phrases
+    console_ui --> console_screen
+    console_ui --> console_narration
+    console_narration --> console_phrases
+    console_narration --> console_screen
+    console_screen --> console_phrases
+    console_screen -.-> console_art
+    console_screen -.-> console_audio
+    test_full_pipeline --> episode_state
+    test_full_pipeline --> world_setup
+    test_full_pipeline --> planner_setup
+    test_full_pipeline --> episode_goals
+    world_setup --> boxel_data
+    world_setup --> cell_merger
+    world_setup --> streams
+    world_setup --> execution
+    world_setup --> visualization
+    world_setup --> arm_eye
+    world_setup --> interior_regions
+    planner_setup --> pddlstream_planner
+    planner_setup --> belief
+    planner_setup --> execution
+    planner_setup --> observe_views
+    planner_setup --> look_views
+    planner_setup --> m8_domain
+    planner_setup --> pose_belief
+    planner_setup --> run_logger
+    planner_setup --> world_eye
+    planner_setup --> interior_regions
     test_full_pipeline --> boxel_env
     test_full_pipeline --> pddlstream_planner
     test_full_pipeline --> execution
@@ -171,9 +221,11 @@ graph TD
     eval_plotter -. reads CSV .-> eval_runner
 ```
 
-`boxel_data.py` is the central hub: the geometry producers, the streams, the planner, the executor and the world eye all import it, and `BoxelData` is the only boxel representation. The producers (`FreeSpaceGenerator`, `CellMerger`, `ShadowCalculator`) emit it directly. `boxel_data.py` imports `ledger_belief` from `run_logger.py`, so a registry change that removes a shadow writes a belief row to the run ledger. `perception.py`, `telemetry.py`, `world_counts.py` and `m8_domain.py` import no repository module. `test_full_pipeline.py` also imports `boxel_data`, `cell_merger`, `free_space`, `perception`, `robot_utils`, `streams` and `visualization` directly; those edges are left out of the diagram. `smart_filter.py` is imported by no module.
+`boxel_data.py` is the central hub: the geometry producers, the streams, the planner, the executor and the world eye all import it, and `BoxelData` is the only boxel representation. The producers (`FreeSpaceGenerator`, `CellMerger`, `ShadowCalculator`) emit it directly. `boxel_data.py` imports `ledger_belief` from `run_logger.py`, so a registry change that removes a shadow writes a belief row to the run ledger. `perception.py`, `telemetry.py`, `world_counts.py` and `m8_domain.py` import no repository module. `test_full_pipeline.py` also imports `boxel_data`, `cell_merger`, `perception`, `robot_utils`, `streams` and `visualization` directly; those edges are left out of the diagram.
 
-The look mode adds five modules on top of this graph (see [Look and Arm Camera](Look_and_Arm_Camera) for what they do). `look_domain.py` imports only `m8_domain.py` and is read by `test_full_pipeline.py`, by the planner (inside a function) and by the bridge policy. `look_views.py` and `look_action.py` build on `observe_views.py`; `look_action.py` imports `execution.py` and calls its sense and registration helpers. `arm_eye.py` and `interior_regions.py` sit beside the geometry modules: `execution.py` and `test_full_pipeline.py` import them, and neither imports the look modules.
+`test_full_pipeline.py` holds `main()` and the stage functions it calls in turn; the state they share is the `EpisodeState` of `episode_state.py`, and the set-up stages of the world and the planner are in `world_setup.py` and `planner_setup.py`. `world_scenes.py`, `episode_state.py`, `episode_goals.py` and `pipeline_args.py` import no repository module. `execution.py` imports `execution_hand.py` and `execution_render.py`, which hold its helpers for the robot's hand and for judging one render. `console_ui.py` builds `Console` from `ConsoleScreen` (`console_screen.py`) and `ConsoleNarration` (`console_narration.py`), which share the words of `console_phrases.py`.
+
+The look mode adds five modules on top of this graph (see [Look and Arm Camera](Look_and_Arm_Camera) for what they do). `look_domain.py` imports only `m8_domain.py` and is read by `test_full_pipeline.py`, by the planner (inside a function) and by the bridge policy. `look_views.py` and `look_action.py` build on `observe_views.py`; `look_action.py` imports `execution.py` and calls its sense and registration helpers. `arm_eye.py` and `interior_regions.py` sit beside the geometry modules: `execution.py`, `test_full_pipeline.py` and the set-up stages import them; the two modules themselves import no look module.
 
 The evaluation tools are offline: `eval_runner.py` spawns `test_full_pipeline.py` as a subprocess per cell (it does not import it), and `eval_plotter.py` consumes the resulting CSV.
 
@@ -361,20 +413,20 @@ flowchart TD
 
 | Stage | Module | Output |
 |-------|--------|--------|
-| 1. Scene Setup | `boxel_env.py` | PyBullet world with table, Franka Panda, occluders, targets and an optional tray, mirrored into a second `DIRECT` client for planning |
+| 1. Scene Setup | `boxel_env.py` (scenes from `world_scenes.py`, placement from `world_placement.py`), `world_setup.build_world` | PyBullet world with table, Franka Panda, occluders, targets and an optional tray, mirrored into a second `DIRECT` client for planning |
 | 2. Camera Observation | `boxel_env.py` (`detect_objects`) | RGB + depth + instance segmentation of the fixed camera, rendered with `ER_TINY_RENDERER` in GUI and `DIRECT` mode alike. With `--eye arm` the overview camera is the arm camera at the arm's start configuration (`arm_eye.py`), and every later image is taken where the arm stands |
-| 3. Object Detection | `perception.py` (`detect_objects_from_render`) | Per-object AABB and pose **estimates** from the segmented depth clouds, with a top-face rectangle fit for yaw and extents. The body-id oracle (`oracle_detect_objects`) is harness ground truth only |
+| 3. Object Detection | `perception.py` (`detect_objects_from_render`) | Per-object AABB and pose **estimates** from the segmented depth clouds, with a top-face rectangle fit for yaw and extents. The body-id oracle (`BoxelTestEnv.oracle_detect_objects` in `boxel_env.py`) is harness ground truth only |
 | 4. Object Boxels | `boxel_env.py` (`generate_boxels`) | AABB `BoxelData` per **detected** object, from the estimates. An object that was not detected gets no boxel |
 | 5. Shadow Calculation | `shadow_calculator.py` | Shadow AABBs per occluder, split around obstacles |
 | 6. Shadow Boxels | `shadow_calculator.py` | `BoxelData` list with `boxel_type=SHADOW`. With `--interior-regions on`, an object whose class declares a cavity also owns one `interior` region under it (`interior_regions.py`) |
 | 7. Free-Space Discretization | `free_space.py` or `uniform_grid.py` | FREE_SPACE `BoxelData` (octree leaves or grid cells) |
 | 8. Cell Merging | `cell_merger.py` | Merged convex free-space `BoxelData` (semantic baseline only) |
-| 9. BoxelRegistry | `boxel_data.py` | `BoxelRegistry` with typed IDs and relationships, saved as `boxel_data.json`. With the model tweaks on, `record_initial_detections` (in `execution.py`) sets the pose radius of the first registrations |
-| 10. Problem Construction | `pddlstream_planner.py` (and `observe_views.py` with M8) | PDDL init facts, goal, stream map. With M8 the sense and look configurations are static init facts computed in the plan twin. With `--look` the domain is the generated look domain and the look facts (`look_views.py` for the boxel look) are static init facts as well |
+| 9. BoxelRegistry | `boxel_data.py` (built by `world_setup.build_registry`) | `BoxelRegistry` with typed IDs and relationships, saved as `boxel_data.json`. With the model tweaks on, `record_initial_detections` (in `execution_render.py`) sets the pose radius of the first registrations |
+| 10. Problem Construction | `pddlstream_planner.py` (`_build_init` with its `_facts_<part>` builders, and `observe_views.py` with M8) | PDDL init facts, goal, stream map. With M8 the sense and look configurations are static init facts computed in the plan twin. With `--look` the domain is the generated look domain and the look facts (`look_views.py` for the boxel look) are static init facts as well |
 | 11. Planning | `pddlstream_planner.py` + `streams.py` | Action sequence (move, sense, observe, pick, place, place_hiding, stack; with `--look`, `look` in place of sense and observe) |
-| 12. Execution | `test_full_pipeline.py` + `execution.py` | Physical robot actions in PyBullet. After each move, pick, place and stack, `world_integrity_check` reads one fresh observation |
+| 12. Execution | `test_full_pipeline.py` (`execute_plan`, `dispatch_step` and one `do_<action>` per action) + `execution.py` | Physical robot actions in PyBullet. After each move, pick, place and stack, `world_integrity_check` reads one fresh observation |
 | 13. Outcome | `execution.py` (`sense_shadow_from_render`, `handle_sense_action`, `handle_observe_action`) | A sense is classified against one render of the fixed camera as `found_target`, `clear_but_empty`, `contains_nontarget` or `still_blocked`. An observe re-poses a registered object from the wrist camera. A look (`handle_look_action` in `look_action.py`) renders once with the wrist camera and writes only what the action's effects name |
-| 14. Goal Test | `test_full_pipeline.py` | The loop ends when the target body is held (holding goals; with a home configuration in the goal, the arm must also be home) or every `on` clause of the tower holds (stack goals). `_verify_holding` and `_verify_goal_physics` then check the result against the simulator |
+| 14. Goal Test | `test_full_pipeline.py` (`_loop_done`, then `judge_success`) and `episode_goals.py` (`goal_satisfied`) | The loop ends when the target body is held (holding goals; with a home configuration in the goal, the arm must also be home) or every `on` clause of the tower holds (stack goals). `_verify_holding` and `_verify_goal_physics` then check the result against the simulator |
 | 15. Replanning | `test_full_pipeline.py` + `belief.py` + `reboxelize.py` + `execution.py` | Updated `BeliefState`, newly detected bodies registered, re-boxelized registry, a replanned action sequence |
 
 ---
@@ -392,7 +444,9 @@ flowchart TD
 
 | Module | Key Class / Function | Purpose | Documented In |
 |--------|---------------------|---------|---------------|
-| `boxel_env.py` | `BoxelTestEnv`, `SceneConfig`, `ObjectSpec`, `ObjectShape`, the scene builders (`default_scene`, `mixed_shapes_scene`, `stack_scene`, `scalability_scene`, `random_pairs_scene`) | PyBullet environment: scene setup, dual physics clients, the fixed camera, render-based detection, boxel generation, oracle detection for harness checks. With `adopt_client` it wraps an existing physics world instead of building one (the bridge's entry) | [Scene Environment](Scene_Environment) |
+| `boxel_env.py` | `BoxelTestEnv` | PyBullet environment: scene setup, dual physics clients, the fixed camera, render-based detection, boxel generation, oracle detection for harness checks. It derives from `WorldPlacement` and takes the scene types of `world_scenes.py`. With `adopt_client` it wraps an existing physics world instead of building one (the bridge's entry) | [Scene Environment](Scene_Environment) |
+| `world_scenes.py` | `SceneConfig`, `ObjectSpec`, `ObjectShape`, `OBJECT_COLORS`, the scene builders (`default_scene`, `mixed_shapes_scene`, `stack_scene`, `scalability_scene`, `random_pairs_scene`) | What a scene holds (occluders and targets as `ObjectSpec` entries, their positions or the seed that draws them, the placement switches) and the five preset scenes. It imports no pybullet | [Scene Environment](Scene_Environment) |
+| `world_placement.py` | `WorldPlacement` | The placement methods of the environment, as a mixin class: `_random_xy_positions` (rejection sampling inside the placement window), `_assert_xys_in_reach` (the reach check after a spawn) and `_hidden_xy_positions` (positions behind occluders, out of the camera's sight) | [Scene Environment](Scene_Environment) |
 | `perception.py` | `detect_objects_from_render`, `ObjectDetection`, `unproject_depth_pixels`, `min_area_rect`, `sense_ray_slices`, `first_surface_interceptors`, `segment_aabb_hit_mask`, `grid_would_hit`, `SENSE_MARGINAL_BLOCKED_FRACTION` | Pure numpy, no pybullet: callers render and pass arrays. Render-based object detection (depth unprojection, per-object point clouds, growth-only AABB completion, top-face rectangle fit). The sense ray grid shared by the sense classifier, the blocker census and the placement-blocking facts, with its marginal-blocked tolerance. `grid_would_hit` is a pure-geometry findability predicate, diagnostic only | [Scene Environment](Scene_Environment) |
 | `shadow_calculator.py` | `ShadowCalculator` | Shadow region computation via back-corner raycasting. One shadow AABB per occluder, split into two slabs where its lateral overhang overlaps an obstacle, and cut around other obstacles. `max_fragment_side` (default `None`) cuts fragments longer than that in x or y into equal cells; no production code sets it, so a run keeps the fragments uncut | [Spatial Reasoning](Spatial_Reasoning) |
 | `free_space.py` | `FreeSpaceGenerator`, `split_free_boxel` | Octree-based free-space discretization (semantic baseline) | [Spatial Reasoning](Spatial_Reasoning) |
@@ -407,7 +461,7 @@ flowchart TD
 
 | Module | Key Class / Function | Purpose | Documented In |
 |--------|---------------------|---------|---------------|
-| `pddlstream_planner.py` | `PDDLStreamPlanner`, `over_region_facts` | PDDLStream integration: `_build_init` (init facts, including the placement-blocking facts), the stream map, and `plan()` over PDDLStream's adaptive algorithm with a FastDownward search (`--planner`, default `ff-astar2`). With a look mode on it also builds the look facts (`_look_facts` for the boxel look, `_look_facts_centred` for the centred look) as static init facts | [Planning System](Planning_System) |
+| `pddlstream_planner.py` | `PDDLStreamPlanner`, `over_region_facts` | PDDLStream integration: `_build_init` (init facts, put together by builders named `_facts_<part>`: `_facts_registry`, `_facts_view_blocking`, `_facts_placement_hides`, `_facts_targets_and_tray`, `_facts_boxel_fits`, `_facts_config_and_home`, `_facts_m8`, `_facts_hand` and `_facts_stacking`), the stream map, and `plan()` over PDDLStream's adaptive algorithm with a FastDownward search (`--planner`, default `ff-astar2`). With a look mode on it also builds the look facts (`_look_facts` for the boxel look, `_look_facts_centred` for the centred look) as static init facts | [Planning System](Planning_System) |
 | `streams.py` | `BoxelStreams`, `RobotConfig`, `Trajectory`, `Grasp` | PDDLStream stream generators: grasp sampling, IK, motion planning. With M9 on and a valid fitted yaw, `sample_grasp` offers grasps at the object's yaw. `region_reach_aim` returns the reachable part of a hiding region (the centroid of the reachable points of a grid over its footprint) when the region's centre is out of reach, and `contact_target` aims there for a pick planned out of a region | [Robot Control and Streams](Robot_Control_and_Streams) |
 | `robot_utils.py` | `RobotModel`, `RenderingLock`, `solve_ik`, `is_config_collision_free`, `move_robot_smooth`, `close_gripper_until_contact` | Franka Panda constants, the robot model resolved by joint and link names, IK, collision checking, gripper control with the pick squeeze (`GRIP_SQUEEZE`) and the force hold of the `force_hold` slip fix, the solver-iteration constant of `solver_iters`, the wrist-camera pose | [Robot Control and Streams](Robot_Control_and_Streams) |
 | `pose_belief.py` | `SWITCHES`, `pose_radius`, `commit_margin`, `pose_known`, `record_detection` | The pose belief of M8 and M9: how uncertain an object's believed centre is (`pose_radius`) against how much error a top-down pinch tolerates (`commit_margin`). Holds the per-run switches of the model tweaks. Pure numpy | [Planning System](Planning_System) |
@@ -439,11 +493,18 @@ flowchart TD
 
 | Module | Key Class / Function | Purpose | Documented In |
 |--------|---------------------|---------|---------------|
-| `test_full_pipeline.py` | `main`, goal builders (`build_stack_goal`, `build_tray_stack_goal`), `goal_satisfied`, `stream_move_waypoints`, `carry_trapezoid_schedule`, physics verifiers | Main entry point: end-to-end pipeline with phases, planning loop, action dispatch, replanning and the goal verification. Installs the console at its top and ends through `console_ui.finish` | [Execution Pipeline](Execution_Pipeline) |
-| `execution.py` | `execute_pick`, `execute_place`, `execute_stack`, `handle_sense_action`, `handle_observe_action`, `sense_shadow_from_render`, `compute_shadow_blockers`, `world_integrity_check`, `register_new_detections`, `refresh_object_aabbs`, `retire_lost_objects`, `frame_judgement`, `held_pad_contacts`, `carry_hold_begin`, `carry_hold_end`, `M7`, `M7_SUSPEND_S` | Physical action primitives translating PDDL actions to PyBullet motion (`execute_pick` applies M10 and the aperture rule), plus the perception and bookkeeping helpers that run between actions. With `--eye arm`, `frame_judgement` judges a body only when the image holds it wholly | [Execution Pipeline](Execution_Pipeline) |
+| `test_full_pipeline.py` | `main`, the stage functions (`announce_run`, `modes_from_args`, `check_domain_matches_switches`, `choose_target_and_goal`, `map_blockers_and_bodies`, `arm_observers`, `start_loop`, `initial_home_readback`, `plan_or_stop`, `no_plan_ends_episode`, `execute_plan`, `dispatch_step`, `do_move`, `do_sense`, `do_observe`, `do_look`, `do_pick`, `do_place`, `do_stack`, `judge_success`, `report_episode`, `close_episode`), `build_tray_stack_goal`, `stream_move_waypoints`, `carry_trapezoid_schedule`, physics verifiers | Main entry point: end-to-end pipeline. `main()` makes the `EpisodeState` `st` and calls the stages in the order the episode runs them: the run's header and switches, the world (`world_setup.py`), the target and goal, the map of blockers and bodies, the telemetry observer, the planner (`planner_setup.py`), the loop's starting counts and the home readback, then the loop of `plan_or_stop`, `no_plan_ends_episode` and `execute_plan` (which hands each step to `dispatch_step` and the `do_<action>` function of that action), and last the verdict, the report and the close. Installs the console at its top and ends through `console_ui.finish` | [Execution Pipeline](Execution_Pipeline) |
+| `episode_state.py` | `EpisodeState`, `EpisodeOptions` | The state of one episode, shared by `main()` and its stage functions: the parameters of `main()` that no stage rebinds in `st.opts`, what the set-up stages build in `st.setup`, and what the loop carries from round to round in `st.counts`, `st.hand`, `st.arm`, `st.strikes`, `st.round` and `st.ending`. A stage binds its results as fields of `st` | [Execution Pipeline](Execution_Pipeline) |
+| `world_setup.py` | `partition_extent`, `build_world`, `first_observation`, `build_registry` | The world stages of an episode: the size that sets the partition's cell, the settled world, the first observation and the boxel registry | [Execution Pipeline](Execution_Pipeline) |
+| `planner_setup.py` | `build_planner`, `export_initial_problem`, `arm_observe_views` | The planner stages of an episode: the belief and the planner with the run's switches, the export of the initial problem, and the views an observe or a look may use | [Execution Pipeline](Execution_Pipeline) |
+| `episode_goals.py` | `goal_satisfied`, `build_stack_goal` | The goal test the loop asks after every round, and the builder of a stack goal | [Execution Pipeline](Execution_Pipeline) |
+| `execution.py` | `execute_pick`, `execute_place`, `execute_stack`, `handle_sense_action`, `handle_observe_action`, `sense_shadow_from_render`, `compute_shadow_blockers`, `world_integrity_check`, `register_new_detections`, `refresh_object_aabbs`, `retire_lost_objects`, `carry_hold_begin`, `carry_hold_end`, `M7`, `M7_SUSPEND_S` | Physical action primitives translating PDDL actions to PyBullet motion (`execute_pick` applies M10 and the aperture rule), plus the perception and bookkeeping helpers that run between actions. `handle_sense_action` classifies a sense against one render and hands the outcome to its own function: `_sense_found_target`; `_sense_cleared` for an empty region or one with a non-target, whose bodies `_register_discovered_bodies` registers; `_sense_unlocalizable` for a non-target no pixel of the render localizes, after `_localize_slivers` has tried the few pixels there are; and `_sense_still_blocked` | [Execution Pipeline](Execution_Pipeline) |
+| `execution_hand.py` | `held_pad_contacts`, `audit_robot_held_state` | The robot's own hand: which bodies touch it and what its joints read back | [Execution Pipeline](Execution_Pipeline) |
+| `execution_render.py` | `frame_judgement`, `record_initial_detections` | What one render says about one body: whether its detection is complete, what a check may judge it for, and whether a release is seen; `record_initial_detections` sets the pose belief of the first registrations from such a render. With `--eye arm`, `frame_judgement` judges a body only when the image holds it wholly | [Execution Pipeline](Execution_Pipeline) |
 | `look_action.py` | `handle_look_action`, `LOOK_SPEC`, `CENTRED_SPEC`, `LookResult` | The Python of the `look` action. It checks the precondition atoms the PDDL names, renders once with the wrist camera and writes exactly the effects the PDDL names; `LOOK_SPEC` and `CENTRED_SPEC` are that contract, which `tests/test_look_correspondence.py` compares with the PDDL. Blocked looks at one region are counted, and a region is parked after `STRIKE_PARK` (3) | [Look and Arm Camera](Look_and_Arm_Camera) |
 | `belief.py` | `BeliefState` | Pure-Python epistemic state: per-shadow status (`unknown`, `not_here`, `found`, `unresolved`), moved occluders, and the suspensions of M7's give-up rule (`suspend`, `release_suspended`, `get_suspended_shadows`): a region parked as `unresolved` for a time and then returned to `unknown`. Belief changes of a shadow go to the run ledger | [Core Data Structures](Core_Data_Structures) |
-| `run_logger.py` | `RunLogger`, `parse_pipeline_args`, `report_run_outcome`, `ledger_event`, `suspension_rows` | Timestamped run directory and log, the CLI parser, the run ledger (`ledger.jsonl`) and run reporting (`timing_summary.json`, with the look count and per-plan look facts when a look mode is on, and every M7 suspension). At the `smart` level `RunLogger` attaches the curated console, and `ledger_event` and `report_run_outcome` feed it | [Execution Pipeline](Execution_Pipeline) |
+| `run_logger.py` | `RunLogger`, `report_run_outcome`, `ledger_event`, `suspension_rows` | Timestamped run directory and log, the run ledger (`ledger.jsonl`) and run reporting (`timing_summary.json`, with the look count and per-plan look facts when a look mode is on, and every M7 suspension). At the `smart` level `RunLogger` attaches the curated console, and `ledger_event` and `report_run_outcome` feed it | [Execution Pipeline](Execution_Pipeline) |
+| `pipeline_args.py` | `parse_pipeline_args` | The pipeline's command line: every flag, in the order it is added, and the rules applied after parsing, in this order: a holding goal on the default scene that names an object count (`--n-hidden`, `--n-occluders`, `--n-targets`) runs the `scalability` scene, the checks of `--n-hidden`, the rules of the `random-pairs` scene, and a stack goal on the default scene runs the `stack` scene | [Execution Pipeline](Execution_Pipeline) |
 
 ### Observers and Console
 
@@ -454,10 +515,12 @@ The observers read state and write files or terminal lines. None of them feeds t
 | `telemetry.py` | `WorldTelemetry`, `enable`, `disable` | Frame-level world telemetry: every body's pose, velocity, tilt and contacts, the arm's joints and end-effector speed, written to `telemetry.log` and `telemetry.jsonl` in the run directory. Heartbeats and physical events (fling, grip loss, topple, off-table, joint jump) go to the run log. On for headless runs, off under the GUI (`--telemetry` and `--no-telemetry` override). Its counts mode (`counts_only`) records no frames and keeps only the run's drop and collision counts; the recorder keeps the same counts, and both modes write them to `world_counts.json` | [Execution Pipeline](Execution_Pipeline) |
 | `world_counts.py` | `episode_fields`, `from_run_dir`, `from_bridge_episode`, `wanted`, `notice_drop`, `report_collision` | The drop and collision fields of every episode record: `drops`, `collisions`, `drop_detector`, `collision_detector` and `clean_success` (success with no drop and no collision). A count that nothing could take reads `not detected`, never 0. The simulator's counts come from the telemetry observer; the robot's own notices (`drops_noticed`, `collisions_reported`) are counted in `execution.py` and `robot_utils.py` and only recorded. `--world-counts auto` (the default) gets the counts in every headless run, from the recorder when it is on and from the counts mode when it is off; under the GUI only `on` arms them, and `off` leaves the counts mode out. It imports no simulator and no repository module, so the runner, the bridge driver and the harnesses share it | [Execution Pipeline](Execution_Pipeline) |
 | `world_eye.py` | `WorldEye`, `enable`, `snapshot` | Textual snapshots of the world, the belief and the camera view at the initial observation, after every plan, before every action, at every sense and at the end: `eye.log` to read, `eye.jsonl` for `tools/eye.py`. The camera and GUI images are saved only with `--save-screenshots on`, and `BOXEL_EYE_IMAGES=0` vetoes them | [Execution Pipeline](Execution_Pipeline) |
-| `console_ui.py` | `install_early`, `attach`, `on_ledger_event`, `finish`, `set_task`, `Console` | The curated console of the `smart` log level (the default). The robot narrates its episode in the first person: a banner, what it sees, what it intends before each plan, one line per step with its outcome, notable observations, warnings and a closing verdict. While it is busy, an animated colour sprite is drawn beside a status line. At start-up it points file descriptors 1 and 2 at a debug file (`<run_dir>/console_debug.log` once the run directory exists), so PyBullet, PDDLStream and FastDownward output reaches files only. Events come from `run_logger.py`: ledger rows, the stdout tee and the run outcome. Layouts: the animated block from 48 columns and 12 rows, a one-line status in a narrower terminal, plain text when output is captured. While installed it leaves SIGINT at its default action, so Ctrl-C ends the process at once, even when it is stuck in C code. `set_task` lets another task phrase the narration (the Wumpus world, `wumpus/console_words.py`): its methods (`describe_step`, `intention`, `sprite_for`, `think_lines`, `step_end`, `summary_done`, `summary_failed`, `summary_stats`, `speech`) may answer with the words for that place, and a missing method or a `None` answer leaves the default words; boxels and tampura set none. It names an interior region as "the space under" its cover and narrates an M7 suspension and its end. The raw levels (`normal`, `quiet`, `verbose`) leave the terminal untouched | [Execution Pipeline](Execution_Pipeline) |
+| `console_ui.py` | `install_early`, `attach`, `on_ledger_event`, `finish`, `set_task`, `Console` | The curated console of the `smart` log level (the default): the entry points and the `Console` class, which is built from `ConsoleScreen` (the drawing) and `ConsoleNarration` (the words it chooses). The robot narrates its episode in the first person: a banner, what it sees, what it intends before each plan, one line per step with its outcome, notable observations, warnings and a closing verdict. While it is busy, an animated colour sprite is drawn beside a status line. At start-up it points file descriptors 1 and 2 at a debug file (`<run_dir>/console_debug.log` once the run directory exists), so PyBullet, PDDLStream and FastDownward output reaches files only. Events come from `run_logger.py`: ledger rows, the stdout tee and the run outcome. Layouts: the animated block from 48 columns and 12 rows, a one-line status in a narrower terminal, plain text when output is captured. While installed it leaves SIGINT at its default action, so Ctrl-C ends the process at once, even when it is stuck in C code. `set_task` lets another task phrase the narration (the Wumpus world, `wumpus/console_words.py`): its methods (`describe_step`, `intention`, `sprite_for`, `think_lines`, `step_end`, `summary_done`, `summary_failed`, `summary_stats`, `speech`) may answer with the words for that place, and a missing method or a `None` answer leaves the default words; boxels and tampura set none. It names an interior region as "the space under" its cover and narrates an M7 suspension and its end. The raw levels (`normal`, `quiet`, `verbose`) leave the terminal untouched | [Execution Pipeline](Execution_Pipeline) |
 | `console_art.py` | `SPRITES`, `PALETTE`, `ASCII_MAP` | Data only: 21 sprites (startup, think, move, carry, home, look, retract, pick, place, hide, stack, sense, observe, and eight for the Wumpus world: breeze, drive, fall, glitter, grab, look_down, stench, wumpus), the colour palette and ASCII stand-ins for locales without UTF-8. Generated by `tools/sprite_tool.py` from `tools/sprites/*.txt` | [Execution Pipeline](Execution_Pipeline) |
 | `console_audio.py` | `Audio`, `wanted` | Opt-in sound for the console: synthesized retro sci-fi music that follows what the robot does, and a few effects (including `death` and `gold` for the Wumpus world). The WAV files are played through Windows by `tools/console_speaker.ps1`. Off unless `SB_AUDIO` is `on`, `music` or `sfx`; `SB_VOICE=on` adds Windows' voice for the narration | [Execution Pipeline](Execution_Pipeline) |
-| `smart_filter.py` | `SmartConsoleFilter` | A stdout line filter with drop, dedupe, aggregate and transform rules. Imported by no module; `console_ui.py` serves the `smart` level | Source docstring |
+| `console_phrases.py` | `describe_step`, `intention` | The console's words: how a name, a step, a plan and a pipeline line become a sentence. The phrases, the rules that say which lines of the pipeline's narration the console listens to, and the status texts of a step's end. It draws nothing and holds no state | [Execution Pipeline](Execution_Pipeline) |
+| `console_screen.py` | `ConsoleScreen` | The console's screen: the sizes and timings of the animated block, the glyph and colour tables, and the methods that write to the terminal (the committed lines, the live activity with its animated block, the banner) | [Execution Pipeline](Execution_Pipeline) |
+| `console_narration.py` | `ConsoleNarration` | What the robot says for a ledger row and for a line of the pipeline's narration: the line kinds (`warn`, `note`, `statement`), the header, the handlers of the ledger's events and `narration`, which reads each pipeline line against the rules of `console_phrases.py` | [Execution Pipeline](Execution_Pipeline) |
 
 ### Evaluation (offline tools)
 
@@ -528,7 +591,8 @@ The observers read state and write files or terminal lines. None of them feeds t
 | `tools/camera_view.ps1` | The window of `run tampura -Draw cameras`: it reads the folder that `tampura_bridge/camera_overlay.py` writes and shows what each of our cameras saw at its latest render (rgb, depth, segmentation), live. It only reads, runs at low priority and closes 20 s after the run has ended |
 | `tools/console_speaker.ps1` | The Windows side of the console's sound: loops the music, plays the effects and speaks on request |
 | `tools/sprite_tool.py`, `tools/sprites/` | The sprite sources (21 text files, one per sprite) and the tool that validates a sprite and assembles `console_art.py` |
-| `tools/make_icon.py` | Draws the launcher's desktop icon (`tools/boxels.ico`, `tools/boxels_icon.png`) |
+| `tools/boxels.ico`, `tools/boxels_icon.png` | The launcher's desktop icon |
+| `tools/readable/` | Checks that a change to the code keeps what a run does: a checker that a function put in another file or cut into parts keeps its tokens (`move_check.py`), stored reference outputs of functions on fixed inputs (`pin_outputs.py`), a recorder and replayer of whole headless episodes with the tapes they replay (`record_episode.py`, `scripted_tapes.py`), a replay of a recorded run through the console (`console_replay.py`) and the runner of paired evaluation sets (`paired_sets.py`); see its `README.md` |
 | `tools/eye.py` | Queries a run's `eye.jsonl` by snapshot index, plan, simulation step, time or tag, and re-renders the snapshot with its ASCII camera view and the planner's init facts |
 | `tools/prune_runs.ps1`, `tools/prune_runs.py`, `tools/prune_screenshots.ps1` | Retention. Run directories are compacted after a day and deleted after two weeks, and simulation screenshots are deleted after a week; both run daily as scheduled tasks. A run directory that holds a git-tracked file is never touched. `prune_runs.py` keeps the newest runs per week |
 | `scripts/_run_in_wsl.sh` | Runs a Python script inside the WSL virtual environment from PowerShell |
@@ -541,7 +605,6 @@ The observers read state and write files or terminal lines. None of them feeds t
 | `pddl/domain_pddlstream_m8.pddl` | Generated by `tools/gen_bridge_domain.py` from the file above plus M8's delta: `sense` takes a view configuration, `pick`, `place`, `place_hiding` and `stack` require `obj_pose_known`, plus an `observe` action. Do not edit | [PDDL Domain Reference](PDDL_Domain_Reference) |
 | `pddl/domain_pddlstream_look.pddl`, `pddl/domain_pddlstream_look_centred.pddl` | Generated by `tools/gen_bridge_domain.py --look` and `--look-centred` (`look_domain.py`) from the M8 domain: the `look` action replaces `sense` and `observe` (the boxel look adds the derived predicates `look_clear` and `look_blocked`; the centred look takes `look(?o ?h ?q)`). Do not edit | [PDDL Domain Reference](PDDL_Domain_Reference) |
 | `pddl/stream.pddl` | Stream declarations: `sample-grasp`, `plan-motion`, `compute-kin`, `compute-stack-kin`. Every run reads this file | [PDDL Domain Reference](PDDL_Domain_Reference) |
-| `pddl/domain_find_dice.pddl`, `pddl/domain_find_dice_streamful.pddl` | Domain variants written for the archived first `find_dice` bridge (`archive/tampura_bridge_v1/`). No live code loads them | Source headers |
 | `problem_debug.pddl` | Not in the repository: generated at run time. Debug export of the static init state, written to the run directory (the temp directory without a run logger) and copied there as `problem_initial.pddl`. The default path of `export_problem_pddl`, `pddl/problem_debug.pddl`, is git-ignored | [Planning System](Planning_System) |
 
 ### Data and Documentation Files
@@ -595,7 +658,9 @@ The wiki pages (**this documentation**) live in a **separate** wiki Git reposito
 Semantic_Boxels/                    # Main code repository
 ├── boxel_types.py                  # ObjectInfo, OctreeNode, CameraObservation
 ├── boxel_data.py                   # BoxelData, BoxelRegistry, BoxelType
-├── boxel_env.py                    # PyBullet environment, scenes, camera, dual clients
+├── boxel_env.py                    # PyBullet environment, camera, dual clients
+├── world_scenes.py                 # SceneConfig, ObjectSpec, ObjectShape, the preset scenes
+├── world_placement.py              # WorldPlacement: object placement on the table (mixin of BoxelTestEnv)
 ├── perception.py                   # Render-based detection, sense ray grid (pure numpy)
 ├── shadow_calculator.py            # Shadow region computation (raycasting)
 ├── free_space.py                   # Octree free-space discretization
@@ -617,15 +682,24 @@ Semantic_Boxels/                    # Main code repository
 ├── pddlstream_planner.py           # PDDLStream planner integration
 ├── belief.py                       # BeliefState
 ├── execution.py                    # Action primitives, sensing, world-integrity monitor
-├── run_logger.py                   # Run directory, CLI parser, run ledger, run reporting
+├── execution_hand.py               # The robot's hand: contacts and joint readback
+├── execution_render.py             # What one render says about one body
+├── run_logger.py                   # Run directory, run ledger, run reporting
+├── pipeline_args.py                # The command line and its post-parse rules
 ├── telemetry.py                    # Frame-level world telemetry (observer), counts mode
 ├── world_counts.py                 # Drop and collision fields of every episode record
 ├── world_eye.py                    # World/belief/camera snapshots (observer)
 ├── console_ui.py                   # Curated terminal UI (smart log level)
+├── console_phrases.py              # The console's words
+├── console_screen.py               # ConsoleScreen: drawing to the terminal
+├── console_narration.py            # ConsoleNarration: what the robot says
 ├── console_art.py                  # Console sprites (generated, 21)
 ├── console_audio.py                # Console sound (opt-in)
-├── smart_filter.py                 # Stdout line filter, imported by no module
-├── test_full_pipeline.py           # Main entry point: planning + execution loop
+├── test_full_pipeline.py           # Main entry point: main() and its stage functions
+├── episode_state.py                # EpisodeState, EpisodeOptions
+├── world_setup.py                  # World stages: partition extent, world, first observation, registry
+├── planner_setup.py                # Planner stages: belief and planner, initial problem export, observe views
+├── episode_goals.py                # goal_satisfied, build_stack_goal
 ├── eval_runner.py                  # Evaluation matrix sweep runner
 ├── eval_plotter.py                 # Evaluation figure / summary-table generator
 ├── collect_eval_corpus.py          # Pre-vetted seed corpus collector
@@ -641,9 +715,7 @@ Semantic_Boxels/                    # Main code repository
 │   ├── domain_pddlstream_m8.pddl   # Generated: the domain plus M8's delta
 │   ├── domain_pddlstream_look.pddl          # Generated: the boxel look domain
 │   ├── domain_pddlstream_look_centred.pddl  # Generated: the object-centred look domain
-│   ├── stream.pddl                 # Stream declarations (4 streams)
-│   ├── domain_find_dice.pddl       # Archived first bridge's variant, unused
-│   └── domain_find_dice_streamful.pddl   # Archived first bridge's variant, unused
+│   └── stream.pddl                 # Stream declarations (4 streams)
 ├── tampura_bridge/                 # The pipeline inside TAMPURA's find_dice
 │   ├── run_bridge_on_finddice.py   # Arm O driver
 │   ├── policy.py                   # boxel_episode schema and policy
@@ -706,7 +778,8 @@ Semantic_Boxels/                    # Main code repository
 │   ├── run_procs.sh                # List / end pipeline processes (run ps, run kill)
 │   ├── console_speaker.ps1         # Windows side of the console's sound
 │   ├── sprite_tool.py, sprites/    # Console sprite sources (21) and assembler
-│   ├── make_icon.py                # Desktop icon (boxels.ico, boxels_icon.png)
+│   ├── boxels.ico, boxels_icon.png # Desktop icon of the launcher
+│   ├── readable/                   # Move checker, episode recorders, pinned outputs
 │   ├── prune_runs.ps1, prune_runs.py, prune_screenshots.ps1   # Run-data retention
 │   └── ...                         # Probes, smoke tests, thesis-figure renderers
 ├── scripts/                        # _run_in_wsl.sh and one-off sweep-analysis scripts
@@ -734,7 +807,7 @@ PDDLStream's stream abstraction bridges symbolic planning and geometric reasonin
 
 ### 3. Optimistic Planning with Reactive Replanning
 
-The planner assumes sensing will find the target (optimistic). When execution reveals otherwise, the belief state is updated, newly seen bodies are registered, the free-space partition is re-boxelized if the registry is dirty, and the planner is called again. Regions observed empty, and regions parked after repeated failed senses, enter the next problem as already known, so the planner does not sense them again. The loop ends when the goal holds, when a bounded give-up rule fires (repeated blocked senses, failed picks, objects lost in transit, failed stacks), when the planner returns no plan, or when the caller's wall-clock budget runs out. See [Design Decisions](Design_Decisions) for the full justification.
+The planner assumes sensing will find the target (optimistic). When execution reveals otherwise, the belief state is updated, newly seen bodies are registered, the free-space partition is re-boxelized if the registry is dirty, and the planner is called again. Regions observed empty, and regions parked after repeated failed senses, enter the next problem as already known, so the planner does not sense them again. The loop ends when the goal holds, when no region is left to search, when a bounded give-up rule fires (repeated blocked senses, failed picks, objects lost in transit, failed stacks), when the planner returns no plan, or when the caller's wall-clock budget runs out. See [Design Decisions](Design_Decisions) for the full justification.
 
 ### 4. Derived Predicates for Automatic Visibility
 
