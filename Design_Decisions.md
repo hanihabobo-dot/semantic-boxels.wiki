@@ -34,7 +34,7 @@ A uniform grid treats all space equally: every cell is the same size and carries
 2. **Optimistic planning with replanning on failure is a standard TAMP pattern** under partial observability (Garrett et al., 2020; Kaelbling & Lozano-Perez, 2013).
 3. **The search is bounded.** A `sense` that observes its region empty removes it from the unknown set, so in a static scene with N unknown regions the target is found, or the regions are exhausted, after at most N such senses. The loop has no replan cap. It ends when the goal holds, when the planner returns no plan, or when a bound fires: three-strike counters limit blocked senses, failed picks, transit losses, failed stacks, rediscoveries and observes, and a wall-clock budget (the harness's per-cell timeout, `--max-plan-time` per planner call) bounds the rest.
 
-**One render serves every region.** A `sense` classifies its region against one rendered observation: found target, clear but empty, contains a non-target body, or still blocked. The same render also checks every other region, clearing those whose grid endpoints it sees in full, and registers any body in view, so one sense can clear several regions. A blocked sense shrinks its region to the part that stays hidden.
+**One render serves every region.** A `sense` (`handle_sense_action` in `execution.py`) classifies its region against one rendered observation: found target, clear but empty, contains a non-target body, or still blocked. A found target is registered from that render and the plan goes on (`_sense_found_target`). When the region holds bodies of which none renders enough pixels to be detected, they are first localized from the few pixels they have, as class-sized boxes (`_localize_slivers`); if none can be, the region keeps its fragment and takes a strike on a counter of its own (`_sense_unlocalizable`). A region seen empty, or holding a localized body, is removed (`_sense_cleared`), the bodies in it are registered with their own fragments (`_register_discovered_bodies`), and free space is re-boxelized. A blocked region takes a strike and shrinks to the part that stays hidden (`_sense_still_blocked`). After every outcome but a find, the same render also checks every other region, clearing those whose grid endpoints it sees in full, and every outcome registers any body in view, so one sense can clear several regions.
 
 **Give-ups are not observations.** After three blocked senses of one region the belief parks it as `unresolved`: the planner stops offering it, exactly as for an observed-empty region, but the belief keeps the two apart and the run report counts them separately. An episode that ends with only parked regions left and no target is a failure; a give-up followed by finding the target elsewhere is a success.
 
@@ -136,7 +136,7 @@ This is a valid Know-If simplification (Bonet & Geffner style). **Status:** acce
 
 | Switch | What it adds |
 |--------|--------------|
-| `--m8` | The pose gate and the observation actions. `pick` requires `(obj_pose_known ?o)`; `place`, `place_hiding` and `stack` give it (a commanded pose). `sense` takes a configuration `?q` from the region's `sense_view` set. A new `observe(?o ?q)` action renders the wrist camera at a look configuration and re-poses the registered objects it shows completely; it registers nothing new and touches no shadow or free-space boxel. |
+| `--m8` | The pose gate and the observation actions. `pick` requires `(obj_pose_known ?o)`; `place`, `place_hiding` and `stack` give it (a commanded pose). `sense` takes a configuration `?q` from the region's `sense_view` set. An `observe(?o ?q)` action renders the wrist camera at a look configuration and re-poses the registered objects it shows completely; it registers nothing new and touches no shadow or free-space boxel. |
 | `--pick-aperture-from-pose` | M8's aperture rule: the pre-grasp opening is the pinch half-width plus the pose radius plus 8 mm, capped at the finger limit. |
 | `--m9` | Object-fitted grasps: a minimum-area rectangle fitted to the object's top face gives its yaw and extents, and grasps are sampled at that yaw instead of from the axis-aligned box. |
 | `--m10` | A failed pick that touched the target (pad contacts are polled through the align and the descent) skips the in-action retry, and every touched registered body gets an unknown pose. |
@@ -151,7 +151,7 @@ Two further flags belong to the same family: `--sense-over-region` (default on) 
 
 **The observe bound.** An observe that sees its object but not completely within the margin is a strike and removes that look configuration for the object; three strikes, or no configuration left, park the object (no look facts). An observe that does not see the object takes the lost path, with no strike.
 
-**A generated domain.** With M8 off the planner reads `pddl/domain_pddlstream.pddl` byte for byte. With M8 on it reads `pddl/domain_pddlstream_m8.pddl`, which `tools/gen_bridge_domain.py` generates from the live domain plus the delta declared in `m8_domain.py` (each edit applied at an anchor that must occur exactly once). `main()` refuses a known domain file that disagrees with the switch, and the bridge's domain gate regenerates the file and compares hashes.
+**A generated domain.** With M8 off the planner reads `pddl/domain_pddlstream.pddl` byte for byte. With M8 on it reads `pddl/domain_pddlstream_m8.pddl`, which `tools/gen_bridge_domain.py` generates from the live domain plus the delta declared in `m8_domain.py` (each edit applied at an anchor that must occur exactly once). `main()` refuses a known domain file that disagrees with the switch (`check_domain_matches_switches` in `test_full_pipeline.py`), and the bridge's domain gate regenerates the file and compares hashes.
 
 **Why switches.** A switch keeps the pipeline without a tweak one flag away, so each tweak can be measured against the pipeline without it on the same seeds, and the tweaks stay small and declared. Each is expressible in the thesis's partially observable deterministic model: a pick commits on a pose only within what the gripper tolerates, so when the belief cannot guarantee it the planner must plan the observation that can (a Know-If literal set by observation). The tweaks are recorded in `PAPER_AUDIT.txt` under "THE MODEL TWEAKS, THE CLAIM LEDGER AND THE WORDING".
 
@@ -159,7 +159,7 @@ Two further flags belong to the same family: `--sense-over-region` (default on) 
 
 ## Hidden Sub-Actions in Execution
 
-**Decision:** The Python handlers for `move`, `pick`, `place`, `stack`, `sense` and `observe` contain sub-actions (re-observations, approach and retreat moves, IK solves, gripper operations, post-action lifts) that the PDDL planner does not see.
+**Decision:** The Python handlers for `move`, `pick`, `place`, `stack`, `sense` and `observe` (`do_move`, `do_pick`, `do_place` and `do_stack` in `test_full_pipeline.py`, `handle_sense_action` and `handle_observe_action` in `execution.py`) contain sub-actions (re-observations, approach and retreat moves, IK solves, gripper operations, post-action lifts) that the PDDL planner does not see.
 
 **What is hidden:**
 
@@ -253,6 +253,8 @@ The architectural contrast is the planning machinery, not when geometry is sampl
 
 **Decision:** With `--log-level smart` (the default), `console_ui.py` takes over the terminal at the file-descriptor level and shows a curated narration of the run. Everything else the process writes goes to a file.
 
+The console is split by job. `console_ui.py` holds the install, the event API the pipeline calls and `class Console(ConsoleScreen, ConsoleNarration)`; `console_phrases.py` holds the words (how a step, a plan and a place are phrased, and which pipeline lines the console listens to); `console_screen.py` holds `ConsoleScreen`, the drawing (glyphs, colours, the live animated block, the banner); `console_narration.py` holds `ConsoleNarration`, what is said for each ledger row and narration line.
+
 A pipeline run prints from Python and from C. PyBullet's `b3Printf` and `b3Warning` lines and FastDownward's output are written by C code straight to descriptors 1 and 2, where a filter on `sys.stdout` cannot see them; TAMPURA's logger and PDDLStream's iteration dumps come from Python. At start-up, before PyBullet is imported, the console duplicates the terminal's descriptor and points descriptors 1 and 2 at a debug file. No line the process prints reaches the terminal directly; the console's own lines go out through the duplicate and are mirrored into the debug file as `[console]` lines. Nothing is lost: every line the process writes is in the debug file or the run log. The debug file starts in `~/.cache/semantic_boxels/` and moves to `<run_dir>/console_debug.log` when the `RunLogger` creates the run directory.
 
 - **What it shows.** A banner, then the robot narrating in the first person: what it sees, what it thinks about before each plan and what the plan intends, one line per step with how it went, notable observations under the step, warnings, and a closing verdict with one stats line. While the robot is busy, an animated colour sprite of the action (`console_art.py`, generated by `tools/sprite_tool.py` from `tools/sprites/*.txt`) is drawn beside a status line. A terminal of at least 48 columns and 12 rows gets the sprite, a narrower one gets a one-line status, and a captured console (a file) gets plain text without colour or animation.
@@ -287,10 +289,10 @@ A fix registers itself where it lives, so two fixes never edit the same line of 
 
 ## Codebase Policy
 
-`PAPER_AUDIT.txt` records the standing policies (carried over from the archived `CODEBASE_AUDIT.txt`) that are relevant to anyone modifying the code:
+Three conventions of the code matter to anyone modifying it:
 
-- **Commented-out code is preserved intentionally** as inline documentation, quick-enable toggles and re-implementation reference. It is never deleted without explicit approval; obsolete code moves to `archive/`, which is tracked and pushed and therefore holds no personal information.
-- **Dead methods and imports are kept on purpose.** They impose no runtime cost and may be needed for future perception or evaluation work. Pure-narration comments stay.
+- **Commented-out code stays in place** as inline documentation and quick-enable toggles, for example the arm retract before a sense in `handle_sense_action`. Pure-narration comments stay too.
+- **Unused functions are few.** The ones in the code are named by a test or a gate allowlist row (`build_tray_stack_goal` in `test_full_pipeline.py`, `BoxelTestEnv._spawn_object`) or stand beside the code that does their job (`free_space.split_free_boxel`, `ShadowCalculator._is_downstream`, both described on [Spatial Reasoning](Spatial_Reasoning)).
 - **Debug data is disposable.** Run directories are compacted after one day and deleted after fourteen (`tools/prune_runs.ps1`); a directory holding a git-tracked file is evidence and is never touched. Simulator screenshots (the world eye's `eye_<k>_camera.png` and `eye_<k>_gui.png`) are off unless a run passes `--save-screenshots on`, and `BOXEL_EYE_IMAGES=0` vetoes them even then, as the cluster job scripts do; `eye.log` and `eye.jsonl` are written either way. The screenshots that are saved are deleted after seven days (`tools/prune_screenshots.ps1`).
 
 ---
