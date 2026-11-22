@@ -32,7 +32,7 @@ BoxelTestEnv(
     camera_position=None, camera_target=None, camera_up=None,
     image_width=640, image_height=480, fov=60.0,
     near_plane=0.01, far_plane=5.0,
-    window_width=1280, window_height=600,
+    window_width=1280, window_height=720,
     adopt_client=None,
 )
 ```
@@ -45,7 +45,7 @@ BoxelTestEnv(
 | `image_width` / `image_height` | `640` / `480` | Camera image resolution. |
 | `fov` | `60.0` | Vertical field of view in degrees. |
 | `near_plane` / `far_plane` | `0.01` / `5.0` | Render distances in meters. |
-| `window_width` / `window_height` | `1280` / `600` | Size of the GUI window in pixels. |
+| `window_width` / `window_height` | `1280` / `720` | Size of the GUI window in pixels. At 720 the window shows all three camera panes (RGB, depth, segmentation mask) in full. |
 | `adopt_client` | `None` | An existing physics client to adopt as the executing world instead of building one (see Adopting an Existing World). |
 
 The constructor stores the camera parameters, connects the executing client (the GUI with mouse picking and the segmentation preview switched off, or `DIRECT`), resets it, sets gravity to -9.81 m/s^2 along z, switches real-time simulation off and adds the `pybullet_data` search path. With the `solver_iters` slip fix on (a default), it sets `robot_utils.SOLVER_ITERATIONS` (200) contact-solver iterations per step on the executing client, and `reset()` sets them again after its `resetSimulation`; with `force_hold` on, `_setup_scene` couples the two finger joints with a `JOINT_GEAR` constraint on that client (see **Slip fixes** in [Execution Pipeline](Execution_Pipeline)). It then opens the plan client (always `DIRECT`) with the same set-up, calls `_setup_scene()` and creates the helper modules. If scene construction raises, the clients it opened are disconnected before the exception propagates.
@@ -120,7 +120,7 @@ The bridge's subclass is `TampuraWorldEnv`, described under TAMPURA find_dice Sc
 
 | Method | Behavior |
 |--------|----------|
-| `get_camera_observation()` | Renders the scene camera (the fixed camera, or the arm camera under `--eye arm`) and returns a `CameraObservation`: `rgb_image`, `depth_image` (meters), `seg_mask`, the names of the detected objects, their estimated centers (identity orientation), and the OBJECT and SHADOW boxels built from the estimates. The render uses `ER_TINY_RENDERER` in both GUI and `DIRECT` mode. The GUI additionally refreshes the ExampleBrowser panes with a display-only hardware render. |
+| `get_camera_observation()` | Renders the scene camera (the fixed camera, or the arm camera under `--eye arm`) and returns a `CameraObservation`: `rgb_image`, `depth_image` (meters), `seg_mask`, the names of the detected objects, their estimated centers (identity orientation), and the OBJECT and SHADOW boxels built from the estimates. The render uses `ER_TINY_RENDERER` in both GUI and `DIRECT` mode. In the GUI a display-only hardware render is made first, with the overlay's bodies out of view; PyBullet copies every camera render into the window's camera panes, so the panes end on the TinyRenderer image. |
 | `detect_objects()` | The light detection path: one TinyRenderer pass plus `perception.detect_objects_from_render()`, with no boxel or shadow generation. It returns `(detections, rgb, raw depth buffer, seg mask)`. The pass is bracketed by `visualization.conceal_overlay_for_observation()` and `restore_overlay_after_observation()`, so the GUI's debug overlay never appears in the image (see BoxelVisualizer). Its callers include the first observation, the sense, the blocker census, the refresh after actions, the release check, the world-integrity monitor and the eye snapshots. |
 | `generate_boxels(est_aabbs)` | Produces OBJECT and SHADOW `BoxelData` from `{name: (aabb_min, aabb_max)}` **perception estimates**. An object without an estimate gets no boxel, which keeps hidden objects out of the planner's world. Objects are visited in spawn order (boxel order feeds grounding order). |
 | `generate_free_space(known_boxels, visualize=False)` | Dispatches to `FreeSpaceGenerator` (octree) or `UniformGridGenerator` per `use_uniform_grid`. |
@@ -130,7 +130,7 @@ The bridge's subclass is `TampuraWorldEnv`, described under TAMPURA find_dice Sc
 | `annotate_free_space_surface(free_boxels)` | Tags free boxels that rest on the table with `on_surface="table"`: the bottom lies within 0.01 m of the table top and the XY center lies inside the safe window. |
 | `sync_to_plan_client(held_body_id=None, registry=None)` | Poses the plan client before replanning (see Dual PyBullet Clients). |
 | `plan_body_id(gui_id)` | Translates an executing-client body ID to the plan-client ID. |
-| `refresh_debug_camera_views()` | GUI only: one hardware-OpenGL render of the scene camera so the ExampleBrowser's RGB and depth panes update; they show the fixed camera, or the arm camera under `--eye arm`. The pipeline calls it after each planner call and each executed action. |
+| `refresh_debug_camera_views()` | GUI only: one hardware-OpenGL render of the scene camera so the window's three camera panes (RGB, depth, segmentation mask) update; they show the fixed camera, or the arm camera under `--eye arm`. The boxel overlay's bodies are put out of view for the render, as for every observation, so the panes show only what the robot's camera sees. It is called once when the env opens its own window (so the panes do not start empty), after each planner call, after each executed action, and by `world_eye.py` after its window screenshot. |
 | `step_simulation(num_steps=1)` | Steps the executing client (and ticks the world telemetry recorder). |
 | `reset(scene_config=None)` | Tears down and rebuilds the scene on both clients. An adopting subclass can refuse it. |
 | `close()` | Disconnects the plan client and, unless the world was adopted, the executing client. |
@@ -367,7 +367,7 @@ The camera parameters drive:
 - `oracle_detect_objects()`, whose 8 corner rays start at the camera position;
 - sensing: `execution.sense_shadow_from_render()` and the blocker census `execution.compute_shadow_blockers()` classify the shared sense grid against a render of this camera, and the render's matrices define the viewpoint.
 
-Shadows, sensing and detection are computed from the scene camera and the wrist camera only. The GUI's own view is for the user: the debug camera is read only by `world_eye.py`, to save `eye_<k>_gui.png`, and the hardware-OpenGL renders that keep the ExampleBrowser panes fresh draw the scene camera's view and are ignored by detection. Nothing rendered for the GUI reaches perception, the shadows or the planner.
+Shadows, sensing and detection are computed from the scene camera and the wrist camera only. The GUI's own view is for the user: the debug camera is read only by `world_eye.py`, to save `eye_<k>_gui.png` (after which the scene camera is rendered again, so the camera panes end on the robot's image), and the hardware-OpenGL renders that keep the camera panes fresh draw the scene camera's view and are ignored by detection. Nothing rendered for the GUI reaches perception, the shadows or the planner.
 
 The arm can hide parts of the scene from the fixed camera. M8 therefore judges a candidate sense configuration by rendering the plan twin from the eye: the configuration can serve a region only if the robot hides at most 5 % of every sense slice of it. With M8 on and `--sense-over-region on` (the default), a region is sensed from the target's pick configuration over it when the arm there keeps out of the view, and the pick follows from there.
 
@@ -405,12 +405,14 @@ The planner's world, the hidden regions, the look action and the per-image rules
 
 | GUI element | `--eye fixed` | `--eye arm` |
 |-------------|---------------|-------------|
-| ExampleBrowser RGB and depth panes (`refresh_debug_camera_views()`) | The fixed camera's view. | The arm camera's view, where the arm stands. |
+| The RGB, depth and segmentation mask panes (`refresh_debug_camera_views()`) | The fixed camera's view, without the overlay's bodies. | The arm camera's view, where the arm stands, without the overlay's bodies. |
 | The main 3D window (debug camera) | Set at construction to the fixed camera's viewpoint (`_DEFAULT_DEBUG_VIS_*`). | Set at construction as well; nothing moves it with the arm. |
 | `eye_<k>_camera.png` (with `--save-screenshots on`) | The fixed camera's image. | The arm camera's image. |
 | `eye_<k>_gui.png` | The main window (read through the debug camera). | The main window (the debug camera does not follow the arm). |
 
 In both modes the GUI's views never reach the planner: detection, shadows and sensing read the scene camera's own TinyRenderer renders.
+
+A `run tampura` GUI run shows the same three panes in TAMPURA's window. Their window setup hides PyBullet's side panel; `tampura_bridge/gui_panes.py` switches it back on after their initialization (`show`) and off again before the driver renders its final overview (`hide`), whose two views are not the robot's. The module sets window flags only: it renders nothing, reads nothing and moves no body, and nothing is set in a headless run.
 
 ### Camera Images and the World Eye
 
