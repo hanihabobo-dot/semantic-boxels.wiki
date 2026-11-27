@@ -338,7 +338,7 @@ Campaigns run on a Slurm cluster (a CPU partition, exclusive nodes for the campa
 
 | Script | Purpose |
 |--------|---------|
-| `push_snapshot.ps1` | `git archive` of one commit (tracked files only), uploaded and unpacked read-only as `sb_<sha>` under the project's work directory on the cluster (the job scripts take `$P4_WORK` as an override, for a local dry run). It makes room under the data cap first and prints the `sbatch` lines. |
+| `push_snapshot.ps1` | `git archive` of one commit (tracked files only), uploaded and unpacked read-only as `sb_<sha>` under the project's work directory on the cluster. The cluster's work folder, ssh host and partition are read from the git-ignored `tools/cluster/cluster.local.json` (`cluster.local.example.json` shows the form); the job scripts name no partition, node or folder, which come from the `sbatch` line and `P4_WORK` (a local folder for a dry run). It makes room under the data cap first and prints the `sbatch` lines. |
 | `setup_arm_t.sbatch`, `setup_arm_o.sbatch` | Build the two environments: TAMPURA at the pinned commits, and arm O's own virtual environment holding the same package set. |
 | `b1g_tampura_as_shipped.sbatch` | TAMPURA as shipped, seeds 0-19, once, through `tools/tampura_sweep_cluster.py`: the reference block of arm T. |
 | `bridge_run.sbatch` | Arm O alone on chosen seeds, `full` or `smoke`; the tree gate runs before and after, the static gates on the snapshot. |
@@ -491,8 +491,10 @@ Running the TAMPURA campaign:
 # the campaign: snapshot from the laptop, then on the cluster login node
 # ($W is the project's work directory on the cluster)
 pwsh tools/cluster/push_snapshot.ps1
-sbatch $W/sb_<sha>/tools/cluster/b8_campaign.sbatch sb_<sha> smoke 1 0,1
-sbatch $W/sb_<sha>/tools/cluster/b8_campaign.sbatch sb_<sha> full 2 0-19
+# S holds the options the job scripts do not name themselves
+S="--partition=<partition> --output=$W/logs/%x_%j.txt --export=ALL,P4_WORK=$W"
+sbatch $S $W/sb_<sha>/tools/cluster/b8_campaign.sbatch sb_<sha> smoke 1 0,1
+sbatch $S $W/sb_<sha>/tools/cluster/b8_campaign.sbatch sb_<sha> full 2 0-19
 python tools/_bridge_report.py <campaign directory>
 ```
 

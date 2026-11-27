@@ -32,7 +32,7 @@ With none of the three switches given, the look, eye and interior modules change
 | `planning/streams.py` | `region_reach_aim` and its use in the kin stream. | `BoxelStreams.region_reach_aim`, `contact_target` |
 | `acting/execution.py` | Registration of new detections, the refresh of object boxes, and the interior-region bookkeeping. | `register_new_detections`, `refresh_object_aabbs` |
 | `acting/execution_render.py` | Arm-camera judgement of what an image may say about a body. | `frame_judgement` |
-| `world/interior_regions.py` | Interior regions: declaration, casting, status rule, "seen under a cover" records. | `configure`, `cast_for`, `cast_first_observation`, `standing_cover_of`, `withheld`, `release` |
+| `world/interior_regions.py` | Interior regions: declaration, casting, status rule, the note of a target sighted under a standing cover. | `configure`, `cast_for`, `cast_first_observation`, `standing_cover_of`, `standing_cover`, `note_seen_under`, `holds_detection` |
 | `world/shadow_calculator.py` | An optional cap on fragment side. | `max_fragment_side`, `_cap_fragments` |
 | `tools/eye_render_audit.py` | Checks that every render of an `--eye arm` episode is the wrist camera at its forward kinematics. | `wrist_rule` |
 | `tools/gen_bridge_domain.py` | Writes the generated domains. | `--look`, `--look-centred`, `--check` |
@@ -246,7 +246,7 @@ Loop rules in `do_look` (`test_full_pipeline.py`, the `look` step of the plan's 
 
 ## Interior Regions
 
-**Off by default.** A hiding region is normally the space behind an object as the camera sees it ([Spatial Reasoning](Spatial_Reasoning)); an OBJECT boxel is solid, so the space its box takes is no hiding place. With `--interior-regions on`, an object whose class is declared to have a cavity that holds a target class owns one more hiding region, of kind `interior`: the space under it. With `--interior-regions off` (the default) `interior_regions.ENABLED` is `False` and the module does nothing. `main()` sets the switch from the flag at the start of every run (`interior_regions.configure`), which also clears the run's records. The flag exists in `pipeline_args.py` and in `tampura_bridge/run_bridge_on_finddice.py`; `run.ps1` has no parameter for it.
+**Off by default.** A hiding region is normally the space behind an object as the camera sees it ([Spatial Reasoning](Spatial_Reasoning)); an OBJECT boxel is solid, so the space its box takes is no hiding place. With `--interior-regions on`, an object whose class is declared to have a cavity that holds a target class owns one more hiding region, of kind `interior`: the space under it. With `--interior-regions off` (the default) `interior_regions.ENABLED` is `False` and the module does nothing. `main()` sets the switch from the flag at the start of every run (`interior_regions.configure`), which also clears the run's log notes. The flag exists in `pipeline_args.py` and in `tampura_bridge/run_bridge_on_finddice.py`; `run.ps1` has no parameter for it.
 
 ### Declaration
 
@@ -278,7 +278,7 @@ At the first observation every such region is unknown. At a later registration o
 
 ### Seen under a cover
 
-A detection of the target inside the box of a cover that still stands over its interior region is no pose the robot can use: no wrist look sees it and no grasp reaches it. It is not registered as an object. `interior_regions` records the target as seen under that cover (`note_seen_under`, ledger row `seen_under`), and while the record holds, `plan_or_stop` offers the planner that one region: the other unknown regions are withheld through `known_empty_shadows` (`withheld`; the belief itself is not changed). At the first observation `_take_out_covered_targets` removes such a target from the registry before the regions are cast. If `plan_or_stop` finds no plan while regions are withheld and nothing is held, `main()` ends the record for good (`release`) and plans again with every unknown region on offer, instead of ending the episode. A record also ends when the target has its own boxel or the region has left the belief or its status is not `unknown`.
+A detection of the target inside the box of a cover that still stands over its interior region is no pose the robot can use: no wrist look sees it and no grasp reaches it. It is not registered as an object, and that is all that happens: `interior_regions.note_seen_under` writes the sighting once per target and region to the log and the ledger (row `seen_under`). It changes nothing the planner is given: every unknown region stays on offer, the belief is not changed, and the target is registered by the first observation that shows it with the cover away. At the first observation `_take_out_covered_targets` removes such a target from the registry before the regions are cast, and notes it in the same way.
 
 ### With the sense
 
@@ -306,7 +306,7 @@ With a look, `standing_cover_of(registry, region)` returns an interior region's 
 
 | Item | What the code does |
 |------|--------------------|
-| `tampura_bridge/run_bridge_on_finddice.py` | Takes `--look` (`off`, `on`, `boxel`, `centred`; default `off`), `--eye` (`fixed`, `arm`; default `fixed`) and `--interior-regions` (`off`, `on`; default `off`). `interior_regions` is always recorded in the episode's switches; `look` is recorded only when it is not `off`, and `eye` only when it is `arm`, so a run with the defaults has neither key. It has no `--eye-start-joints`. |
+| `tampura_bridge/run_bridge_on_finddice.py` | Takes `--look` (`off`, `on`, `boxel`, `centred`; default `off`), `--eye` (`fixed`, `arm`; default `fixed`) and `--interior-regions` (`off`, `on`; default `off`). All three are always recorded in the episode's switches, at their defaults too; a record written before this rule has no `look` or `eye` key where they were off and fixed. It has no `--eye-start-joints`. |
 | `tampura_bridge/policy.py` | Chooses the domain file: `look_domain.domain_file` when a look is on, else `m8_domain.domain_file`. With `eye = arm` it declares no fixed eye to the gate hooks: the camera view and projection are empty tuples, so gate G20 lets through only the wrist cameras at their forward-kinematics pose (an absent value would leave every render unchecked). |
 | `tampura_bridge/env_adapter.py` | Sets `cavity` on the five cup classes from `task_spec.HOLLOW_CAVITY` (used only with `--interior-regions on`). |
 | `tampura_bridge/tests/test_arm_eye_home.py` | Checks `arm_eye.TAMPURA_HOME_JOINTS` against TAMPURA's `DEFAULT_ARM_POS`. |
@@ -336,7 +336,7 @@ In an adopted world the arm already stands at TAMPURA's home, so `--eye arm` sta
 | `tests/test_look_interior_cover.py` | A standing cover hides an interior region from a look and is never its content. |
 | `tests/test_look_q5.py` | The loop rule: a look that registered a body ends the plan; one that registered nothing goes on. |
 | `tests/test_look_small_target.py` | A target of the die's height is judged empty by the look (pinned), the right outcome is a strict expected failure, a 35 mm target is found. |
-| `tests/test_interior_regions.py` | The region, its status rule, the carve, and the seen-under-a-cover rule, at registry level. |
+| `tests/test_interior_regions.py` | The region, its status rule, the carve, and the target sighted under a standing cover, at registry level. |
 | `tests/test_region_reach_aim.py` | The aim on a DIRECT world: a reachable centre is unchanged, places and known objects are never re-aimed. |
 
 ---

@@ -4,7 +4,7 @@
 
 ## Overview
 
-This page documents the key design decisions in the Semantic Boxels system, their rationale, and where they deviate from the original thesis proposal. Each decision is grounded in practical constraints (PDDLStream limitations, simulation fidelity, development time) and in established patterns from the TAMP literature. It describes the code at commit `3dd7955` (2026-11-15, branch `main`).
+This page documents the key design decisions in the Semantic Boxels system, their rationale, and where they deviate from the original thesis proposal. Each decision is grounded in practical constraints (PDDLStream limitations, simulation fidelity, development time) and in established patterns from the TAMP literature. It describes the code at commit `3bacfba` (2026-11-27, branch `main`).
 
 Accepted simplifications of the thesis are recorded in `THESIS_NOTES.md` (21 numbered sections; the repository carried it as `notes/THESIS_NOTES.md` until 25 November 2026 and keeps it in its history only); proposal alignment gaps are tracked as **PA-\*** items on [Known Issues and Roadmap](Known_Issues_and_Roadmap). Section references below (for example *§5*) point to `THESIS_NOTES.md`. Where a section there describes a state the code does not have (the constraint weld in §2, oracle detection in §1) or quotes other values (the action costs in §17), the code is authoritative and this page gives the code's values. The decisions of the paper work (the model tweaks, the TAMPURA bridge and its gates) are recorded in `docs/PAPER_AUDIT.txt`.
 

@@ -49,7 +49,7 @@ BoxelTestEnv(
 | `image_width` / `image_height` | `640` / `480` | Camera image resolution. |
 | `fov` | `60.0` | Vertical field of view in degrees. |
 | `near_plane` / `far_plane` | `0.01` / `5.0` | Render distances in meters. |
-| `window_width` / `window_height` | `1280` / `720` | Size of the GUI window in pixels. At 720 the window shows all three camera panes (RGB, depth, segmentation mask) in full. |
+| `window_width` / `window_height` | `1280` / `720` | Size of the GUI window in pixels. At 720 the window shows all three camera panes (RGB, depth, segmentation mask) in full. A size in the environment variable `SB_GUI_WINDOW` (`<width>x<height>`, set by `run.ps1` for the split of the screen) replaces both; every camera image keeps its own size. |
 | `adopt_client` | `None` | An existing physics client to adopt as the executing world instead of building one (see Adopting an Existing World). |
 
 The constructor stores the camera parameters, connects the executing client (the GUI with mouse picking and the segmentation preview switched off, or `DIRECT`), resets it, sets gravity to -9.81 m/s^2 along z, switches real-time simulation off and adds the `pybullet_data` search path. With the `solver_iters` slip fix on (a default), it sets `robot_utils.SOLVER_ITERATIONS` (200) contact-solver iterations per step on the executing client, and `reset()` sets them again after its `resetSimulation`; with `force_hold` on, `_setup_scene` couples the two finger joints with a `JOINT_GEAR` constraint on that client (see **Slip fixes** in [Execution Pipeline](Execution_Pipeline)). It then opens the plan client (always `DIRECT`) with the same set-up, calls `_setup_scene()` and creates the helper modules. If scene construction raises, the clients it opened are disconnected before the exception propagates.
@@ -134,7 +134,7 @@ The bridge's subclass is `TampuraWorldEnv`, described under TAMPURA find_dice Sc
 | `annotate_free_space_surface(free_boxels)` | Tags free boxels that rest on the table with `on_surface="table"`: the bottom lies within 0.01 m of the table top and the XY center lies inside the safe window. |
 | `sync_to_plan_client(held_body_id=None, registry=None)` | Poses the plan client before replanning (see Dual PyBullet Clients). |
 | `plan_body_id(gui_id)` | Translates an executing-client body ID to the plan-client ID. |
-| `refresh_debug_camera_views()` | GUI only: one hardware-OpenGL render of the scene camera so the window's three camera panes (RGB, depth, segmentation mask) update; they show the fixed camera, or the arm camera under `--eye arm`. The boxel overlay's bodies are put out of view for the render, as for every observation, so the panes show only what the robot's camera sees. It is called once when the env opens its own window (so the panes do not start empty), after each planner call, after each executed action, and by `world/world_eye.py` after its window screenshot. |
+| `refresh_debug_camera_views()` | GUI only: one hardware-OpenGL render of the scene camera so the window's three camera panes (RGB, depth, segmentation mask) update; they show the fixed camera, or the arm camera under `--eye arm`. The boxel overlay's bodies are put out of view for the render, as for every observation, so the panes show only what the robot's camera sees. It is called once when the env opens its own window (so the panes do not start empty), after each planner call, after each executed action, and by `world/world_eye.py` after its window screenshot. With the browser page the panes are off and the same render is handed to the page. |
 | `step_simulation(num_steps=1)` | Steps the executing client (and ticks the world telemetry recorder). |
 | `reset(scene_config=None)` | Tears down and rebuilds the scene on both clients. An adopting subclass can refuse it. |
 | `close()` | Disconnects the plan client and, unless the world was adopted, the executing client. |
@@ -409,6 +409,8 @@ The planner's world, the hidden regions, the look action and the per-image rules
 
 ### GUI Panes in Each Mode
 
+With the browser page (`--gui-page on`, next section) PyBullet's own panels are switched off, the three panes with them, and the page shows the pictures instead.
+
 | GUI element | `--eye fixed` | `--eye arm` |
 |-------------|---------------|-------------|
 | The RGB, depth and segmentation mask panes (`refresh_debug_camera_views()`) | The fixed camera's view, without the overlay's bodies. | The arm camera's view, where the arm stands, without the overlay's bodies. |
@@ -477,8 +479,17 @@ The result is a `List[BoxelData]` (object and shadow boxels) consumed by free-sp
 
 ---
 
-## BoxelVisualizer
+## The Page Beside the Window
 
+`--gui-page on` (off by default; `run boxels` asks for it in a window run) opens our own window without PyBullet's panels (menu, tabs, Params column, white strip, status bar, grid and camera panes) and starts `console/gui_page.py`, a small web server on `127.0.0.1` that serves one page for a browser. The page shows the console's animated drawing of what the robot is doing, with its status, the three pictures of the robot's camera (colour, depth, segmentation mask), the world as boxels and the console's committed lines.
+
+It is display only: nothing on it feeds a decision, the module does not import PyBullet, and no camera render is made for it. The run's main thread hands over copies: the renders the env makes anyway (`Page.offer_render`, called by `get_camera_observation`'s detection render and by `refresh_debug_camera_views`), the console's drawing and lines (`console_ui.page_snapshot`, `page_art`), and the boxels of the registry (`console/page_boxels.py`: each boxel with the overlay's own label and colour; `Page.follow_boxels` once the registry is built, then every change through `boxel_data`'s watcher). The boxel view shows the robot's belief as the registry holds it, never a body of the simulation; free-space boxels are drawn almost transparent (`FREE_OPACITY`), the view turns slowly by itself, dragging turns it, the wheel zooms and a double click starts it over.
+
+The server answers `GET` only and serves no file of the disk (`/`, `/art`, `/state`, `/cam/rgb.png`, `/cam/depth.png`, `/cam/mask.png`, `/boxels`). The port is `SB_GUI_PAGE_PORT` (default 8765, else one of the nine after it; 0 takes any free port), and `SB_GUI_PAGE_TOKEN` is a word of the run that `/state` gives back, by which the launcher finds the page of its own run. With no free port the run says so and keeps PyBullet's window as it is. How `run boxels` places the two windows is on [Execution Pipeline](Execution_Pipeline#launcher).
+
+---
+
+## BoxelVisualizer
 `console/visualization.py` provides `BoxelVisualizer` for debug drawing in the PyBullet GUI. It is **enabled by default** when running with the GUI (`draw_boxel_overlays=True`), and can be disabled with `--no-boxel-viz`.
 
 | Method | Behavior |
@@ -513,6 +524,6 @@ The result is a `List[BoxelData]` (object and shadow boxels) consumed by free-sp
 
 ---
 
-*This page describes the code as committed (commit `3dd7955`).*
+*This page describes the code as committed (commit `3bacfba`).*
 
 [Back to Home](Home)

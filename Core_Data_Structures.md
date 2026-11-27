@@ -222,7 +222,7 @@ The **single boxel representation** used throughout the system. A `@dataclass(kw
 
 ### BoxelRegistry (`world/boxel_data.py`)
 
-The central container for all boxels in a scene. Provides typed lookup, ID generation, JSON serialization, and a dirty flag that signals when the free-space partition must be rebuilt.
+The central container for all boxels in a scene. Provides typed lookup, ID generation, JSON serialization, and a dirty flag that signals when the free-space partition must be rebuilt. A module-level watcher (`boxel_data.watch`, `note_change`) is told the id of every boxel the registry adds, removes or re-poses; it is `None` in every run without the browser page.
 
 | Member | Type / Signature | Explanation |
 |--------|------------------|-------------|
@@ -377,7 +377,7 @@ A `@dataclass` returned by `handle_look_action`, the handler of the look action 
 | `hand` | `Hand` | The held body, its boxel and the grasp offset in xy, as the dispatcher verified them: set by a verified pick, cleared on every release and loss. |
 | `arm` | `Arm` | The arm's last read-back configuration and the at-home record (`at_home_ok`, consecutive misses, the read-back counter). |
 | `strikes` | `Strikes` | The give-up and retry counters, bound by `start_loop`: blocked senses and looks, failed picks with their give-up and parole, transit losses, rediscoveries, failed stacks, disturbances (cleared every plan). |
-| `round` | `Round` | What one round of the loop hands from `plan_or_stop` to execution: the plan, the held object's name, and the regions withheld from the planner. |
+| `round` | `Round` | What one round of the loop hands from `plan_or_stop` to execution: the plan and the held object's name. |
 | `ending` | `Ending` | Why and how the episode ended: `exit_reason`, `episode_over`, `target_lost_seen`, and `success` and `physics_failures` (set by `judge_success`). |
 
 ---
@@ -432,7 +432,7 @@ A pure-Python class (no PyBullet or planner dependencies) tracking the robot's k
 | `get_suspended_shadows()` | Returns the shadow IDs suspended and not yet released. |
 | `is_target_found()` | Returns `True` once `target_found_in` is set. |
 
-The belief state is the bridge between execution and replanning. The replan step (`plan_or_stop`) first calls `release_suspended()`, then hands the planner `get_known_empty_shadows()` together with `get_parked_shadows()` as `known_empty_shadows`, so it does not re-plan sensing for them; with `--interior-regions on`, while the target is recorded as seen under a cover, the other unknown regions are withheld the same way (`interior_regions.withheld`) without a change to the belief. It also passes `occluders_moved`. Fragments cast for an object that enters the registry during the episode join the belief through `add_shadow`. `target_found_in` records where the target was found; a holding goal ends when the dispatcher's verified held body is the target.
+The belief state is the bridge between execution and replanning. The replan step (`plan_or_stop`) first calls `release_suspended()`, then hands the planner `get_known_empty_shadows()` together with `get_parked_shadows()` as `known_empty_shadows`, so it does not re-plan sensing for them. It also passes `occluders_moved`. Fragments cast for an object that enters the registry during the episode join the belief through `add_shadow`. `target_found_in` records where the target was found; a holding goal ends when the dispatcher's verified held body is the target.
 
 ---
 
@@ -486,7 +486,7 @@ The kinds the pipeline writes:
 |------|--------|---------|
 | `ledger_open` | `pid` | When the logger opens the ledger. |
 | `ledger_close` | `write_errors` | When it closes. |
-| `domain` | `file`, `sha`, `stream_file`, `stream_sha`, `switches` | After the planner loads its domain and stream files; `switches` is `pose_belief.SWITCHES` plus the run's other switches, such as `sense_over_region`, `interior_regions`, `look` (only when a look mode is on) and `slip_fixes` (the effective set of the die-slip fixes, as `slip_fixes.spec()` prints it). |
+| `domain` | `file`, `sha`, `stream_file`, `stream_sha`, `switches` | After the planner loads its domain and stream files; `switches` is `pose_belief.SWITCHES` plus the run's other switches, such as `sense_over_region`, `interior_regions`, `look` and `slip_fixes` (the effective set of the die-slip fixes, as `slip_fixes.spec()` prints it). |
 | `plan` | `plan_id`, `call`, `goal`, `targets`, `actions`, `plan_obj`, `plan_time_s` | After each `plan()` call. `call` is `mission`, or `disposal` for the `(handempty)` plan made when no mission plan exists while an object is held. |
 | `step` | `action`, `args`, `plan_obj` | When the dispatcher starts a step. |
 | `step_end` | `status` | When the step ends (statuses below). |
@@ -579,7 +579,7 @@ The TAMPURA bridge runs one pipeline episode inside TAMPURA's executing world as
 | `max_plan_time` | `float` | `900.0` | Per-call planner time limit in seconds (`--max-plan-time`). |
 | `draw` | `frozenset` | empty | What the GUI draws besides the scene, a subset of `policy.DRAW_KINDS` (`boxels`, `cameras`; the driver's `--draw`, the launcher's `-Draw`). Ignored without the GUI. `boxels` reads only our own registry; `cameras` writes what each of our cameras saw at every render to `camera_dir` and draws each camera's view volume as debug lines and a label. Neither adds a body to the executing world or changes a result. |
 | `camera_dir` | `str` | `''` | Absolute directory for the pictures of `--draw cameras` (with `--draw cameras` the driver passes `<save_dir>/cameras`, else it stays empty). |
-| `switches` | `dict` | `{}` | Pipeline flags by name with string values, for example `m7`, `m8`, `m9`, `m10`, `pick_aperture_from_pose`, `sense_over_region`, `interior_regions`, `look` (only when a look mode is on), `eye` (only as `arm`), `grip_squeeze_mm`, `world_counts`, `corridor_test`, `slip_fixes` (the effective set, `slip_fixes.resolve` of the flag) and `save_screenshots`. Each becomes the pipeline flag `--<name with hyphens> <value>`. |
+| `switches` | `dict` | `{}` | Pipeline flags by name with string values, for example `m7`, `m8`, `m9`, `m10`, `pick_aperture_from_pose`, `sense_over_region`, `interior_regions`, `look`, `eye`, `grip_squeeze_mm`, `world_counts`, `corridor_test`, `slip_fixes` (the effective set, `slip_fixes.resolve` of the flag) and `save_screenshots`. Each becomes the pipeline flag `--<name with hyphens> <value>`. |
 | `out` | `dict` | `{}` | Filled during the episode: `run_dir`, `observation`, `readback_identical`, `gates`, `error`, the settle disclosure and, from the driver, `g13_runtime`, `rewards`, `time_deltas`, `ledger_gates` and `outcome`, then the world counts (see World Counts). |
 | `driver` | `dict` | `{}` | The driver's clock stamps and RNG record, written to the ledger as the `driver_clock` row. |
 
