@@ -10,13 +10,13 @@ All of the tools are standalone: the pipeline imports none of them.
 
 | Tool | Role |
 |------|------|
-| `eval_runner.py` | Runs a **matrix sweep**: spawns the pipeline once per cell and aggregates the metrics. |
-| `eval_plotter.py` | Reads the aggregated CSV and writes figures and summary tables. |
-| `collect_eval_corpus.py` | Builds `eval_corpus.json`, a pre-vetted set of random seeds for fair cross-baseline comparison. |
+| `evaluation/eval_runner.py` | Runs a **matrix sweep**: spawns the pipeline once per cell and aggregates the metrics. |
+| `evaluation/eval_plotter.py` | Reads the aggregated CSV and writes figures and summary tables. |
+| `evaluation/collect_eval_corpus.py` | Builds `evaluation/eval_corpus.json`, a pre-vetted set of random seeds for fair cross-baseline comparison. |
 | `tools/_eval_ab.py` | The A/B harness that the cluster scripts and acceptance tools below call: the same seeds on the current code and on an earlier git state, one JSON per arm. The repository does not track it (see A/B Evaluation Between Code States). |
 | `tools/_bridge_campaign.py`, `tools/_bridge_report.py` | The paired campaign of TAMPURA and this system on TAMPURA's `find_dice` task, and its report. |
 | `tools/episode_metrics.py` | The time and action metrics of one run directory, several runs side by side. |
-| `world_counts.py` | The drop and collision fields that every episode record carries. |
+| `world/world_counts.py` | The drop and collision fields that every episode record carries. |
 | `tools/slip_eval.py`, `tools/gen_scene_eval.py` | Arm O alone on `find_dice` with sets of fixes; both arms on generated `find_dice` scenes. |
 | `tools/cu_eval.py` | TAMPURA on its `class_uncertain` task. |
 | `tools/fd_defaults_table.py` | The table of the candidate-defaults check on `find_dice`. |
@@ -28,7 +28,7 @@ All of the tools are standalone: the pipeline imports none of them.
 
 ## The Metrics Artefact
 
-Every pipeline run writes a `timing_summary.json` into its `logs/run_<timestamp>/` directory (produced by `report_run_outcome()` of `run_logger.py`, which `report_episode()` calls; see [Execution Pipeline](Execution_Pipeline)). It is the single source of evaluation data for the sweeps. Its fields include:
+Every pipeline run writes a `timing_summary.json` into its `logs/run_<timestamp>/` directory (produced by `report_run_outcome()` of `console/run_logger.py`, which `report_episode()` calls; see [Execution Pipeline](Execution_Pipeline)). It is the single source of evaluation data for the sweeps. Its fields include:
 
 - `run_config`: the effective configuration of the run. It holds the scene, the numbers of occluders, targets and hidden targets the scene builder actually spawned, `seed`, `goal`, `baseline`, `min_boxel_size` (requested) and `effective_min_boxel_size` (used), `planner`, the model switches `m7`, `m8`, `m9`, `m10`, `pick_aperture_from_pose` and `sense_over_region`, `grip_squeeze_mm` and `log_level`, and `look` and `eye` when the run uses the look action or the arm camera (see [Look and Arm Camera](Look_and_Arm_Camera)).
 - `success`, `exit_reason`, `plan_count`, `n_sense_actions`. `plan_count` is the number of planning rounds, the number of entries of `per_call_planning_time_s`: a round that ends the episode before it calls the planner (`all_searched`, `rediscovery_giveup`, and `target_lost`, which relabels either) is not counted, and the planning time of a `no_plan_while_holding` round is.
@@ -47,7 +47,7 @@ Every pipeline run writes a `timing_summary.json` into its `logs/run_<timestamp>
 
 ### World Counts
 
-Every episode record of every arm carries the drops and the collisions of the episode (`world_counts.py`), so a success can be told apart from a clean success:
+Every episode record of every arm carries the drops and the collisions of the episode (`world/world_counts.py`), so a success can be told apart from a clean success:
 
 | Field | Meaning |
 |-------|---------|
@@ -59,11 +59,11 @@ Every episode record of every arm carries the drops and the collisions of the ep
 | `drops_noticed`, `collisions_reported` | What the robot itself saw: the losses its own checks found (the place and stack entry check, the check after the lift, the carry check) and the moves after which the executor's contact report named a contact. |
 | `counts_cost_s` | The wall time the counting took in the episode. |
 
-The counts are ground truth read by the world telemetry observer (`telemetry.py`) and nothing in the pipeline decides on them. A body counts as carried once both finger pads hold it and it touches nothing but the robot for `CARRIED_CHECKS` (3) checks; it is dropped when it has no finger contact for `DROP_CHECKS` (3) checks, or when the gripper is opened on it outside a place. Checks are `EVENT_STRIDE` simulator steps apart. A body that rides on a held body would count as knocked, which no task meets (every pick requires a clear object and the tray is fixed).
+The counts are ground truth read by the world telemetry observer (`console/telemetry.py`) and nothing in the pipeline decides on them. A body counts as carried once both finger pads hold it and it touches nothing but the robot for `CARRIED_CHECKS` (3) checks; it is dropped when it has no finger contact for `DROP_CHECKS` (3) checks, or when the gripper is opened on it outside a place. Checks are `EVENT_STRIDE` simulator steps apart. A body that rides on a held body would count as knocked, which no task meets (every pick requires a clear object and the tray is fixed).
 
 A headless run that turns the recorder off (every sweep and every bridge episode does) arms the observer's **counts mode** instead: the two counts and no frames, heartbeats or stream files. `--world-counts auto|on|off` (default `auto`: every headless run, not under the GUI) selects it. `world_counts.json` in the run directory is rewritten at every counted event and at the close, so a run killed at its wall-clock cap keeps its counts; a stub row of a cell that timed out or crashed takes the counts from there. A row that has no counts (a cell that ran no episode, a summary of another cell, a record from before the counts) says `not detected` and leaves the counts empty. [Execution Pipeline](Execution_Pipeline) describes how `report_run_outcome()` classifies a run.
 
-`eval_runner.py` collects these artefacts; `eval_plotter.py` consumes their aggregation. The model tweaks M7 to M10 (`--m7`, `--m8`, `--m9`, `--m10`, `--pick-aperture-from-pose`) and the sense over the region (`--sense-over-region`) are switches that default to on, and the pick squeeze defaults to 0.5 mm (`--grip-squeeze-mm`). A sweep therefore runs with them on; `--extra-arg=--m8 --extra-arg=off` (and so on) sweeps without one. `--look` (default `off`), `--eye` (default `fixed`) and `--interior-regions` (default `off`) select the look action, the arm camera and the interior regions; a sweep runs without them unless `--extra-arg` passes them (see [Look and Arm Camera](Look_and_Arm_Camera)).
+`evaluation/eval_runner.py` collects these artefacts; `evaluation/eval_plotter.py` consumes their aggregation. The model tweaks M7 to M10 (`--m7`, `--m8`, `--m9`, `--m10`, `--pick-aperture-from-pose`) and the sense over the region (`--sense-over-region`) are switches that default to on, and the pick squeeze defaults to 0.5 mm (`--grip-squeeze-mm`). A sweep therefore runs with them on; `--extra-arg=--m8 --extra-arg=off` (and so on) sweeps without one. `--look` (default `off`), `--eye` (default `fixed`) and `--interior-regions` (default `off`) select the look action, the arm camera and the interior regions; a sweep runs without them unless `--extra-arg` passes them (see [Look and Arm Camera](Look_and_Arm_Camera)).
 
 ### The Run Directory
 
@@ -87,9 +87,9 @@ The default console level shows the curated console and writes the raw stream to
 
 ---
 
-## Matrix Sweeps (`eval_runner.py`)
+## Matrix Sweeps (`evaluation/eval_runner.py`)
 
-A **matrix** defines a set of evaluation **cells**. Each cell is a single pipeline configuration: a combination of scene, goal, scene size, seed, baseline, and (optionally) a boxel-size axis. `eval_runner.py` iterates the cells one at a time, runs each one, and aggregates the results. A preset given as one dict is expanded as a cartesian product; a preset given as a list is the union of its sub-matrices.
+A **matrix** defines a set of evaluation **cells**. Each cell is a single pipeline configuration: a combination of scene, goal, scene size, seed, baseline, and (optionally) a boxel-size axis. `evaluation/eval_runner.py` iterates the cells one at a time, runs each one, and aggregates the results. A preset given as one dict is expanded as a cartesian product; a preset given as a list is the union of its sub-matrices.
 
 ### Matrix Presets
 
@@ -107,11 +107,11 @@ Selected with `--matrix`:
 | `resolution-fine` | 540 | Semantic with floors of 0.01 m and 0.001 m, 30 corpus seeds. A floor of 0.001 m subdivides every mixed octree node to a depth of about 10, so a cell takes minutes to hours and many hit the timeout; those stay in the sweep as `timeout` rows. |
 | `canonical-full` | 2160 | The union of `scalability-vs-time`, `scalability-vs-resolution`, `resolution-mbs01` and `resolution-fine`: one pass into a fresh output directory yields the single `aggregated.csv` from which the plotter regenerates every figure. |
 
-The four corpus presets and `canonical-full` take their seeds from the first 30 entries of `eval_corpus.json`; `--seeds` replaces them. The time budget is not a matrix axis: run these presets once with `--timeout 1800` and read shorter budgets off `wall_clock_s`. `EVAL_SUMMARY.md` narrates the full run of `scalability-vs-time` over 100 corpus seeds (2700 cells, 2026-05-20).
+The four corpus presets and `canonical-full` take their seeds from the first 30 entries of `evaluation/eval_corpus.json`; `--seeds` replaces them. The time budget is not a matrix axis: run these presets once with `--timeout 1800` and read shorter budgets off `wall_clock_s`. `evaluation/EVAL_SUMMARY.md` narrates the full run of `scalability-vs-time` over 100 corpus seeds (2700 cells, 2026-05-20).
 
 ### Running a Sweep
 
-For each cell, `eval_runner.py`:
+For each cell, `evaluation/eval_runner.py`:
 
 1. Builds an argv via `cell_to_argv()`: always `--no-gui`, `--scene`, `--seed`, `--goal`, `--baseline`, `--log-level quiet` and `--no-telemetry` (the telemetry recorder samples the simulator at every step, and the sweep measures wall-clock). Then come the knobs the scene consumes: `--n-occluders`, `--n-targets` and `--n-hidden` for `scalability`; `--n-occluders` for `random-pairs`; `--stack-height`, which takes the `n_occluders` axis, for `stack`. A cell that carries a boxel size adds `--min-boxel-size`, `--unit-costs` is added when set, and every `--extra-arg` follows.
 2. Runs `python test_full_pipeline.py <argv>` as a **subprocess** (`subprocess.run` with a timeout) in the current directory, so the runner is started from the repository root. A subprocess is used, not an import, so each cell gets a clean PyBullet state and a failing cell cannot poison the next.
@@ -119,7 +119,7 @@ For each cell, `eval_runner.py`:
 
 Cells run strictly one after another. Start no GUI or other pipeline run while a sweep is running: two pipeline processes share pddlstream's temp directory and distort the wall-clock budgets.
 
-Before the first cell the runner checks that its interpreter imports `numpy` and `pybullet`, and exits with status 2 if it does not; `scripts/_run_in_wsl.sh` runs a command in the project's WSL environment. The exit status is 0 when every cell succeeded and 1 otherwise. `--skip-existing` reuses a cell's existing `timing_summary.json`, stubs included (crash-resume); a stored summary that belongs to another cell (its own pre-flight rejection is in the cell's `stdout.log`, or another cell names the same run directory) is run again.
+Before the first cell the runner checks that its interpreter imports `numpy` and `pybullet`, and exits with status 2 if it does not; `tools/_run_in_wsl.sh` runs a command in the project's WSL environment. The exit status is 0 when every cell succeeded and 1 otherwise. `--skip-existing` reuses a cell's existing `timing_summary.json`, stubs included (crash-resume); a stored summary that belongs to another cell (its own pre-flight rejection is in the cell's `stdout.log`, or another cell names the same run directory) is run again.
 
 **Seeds are strictly pinned.** A cell runs the seed it names or fails. Before the real run, `test_full_pipeline.py` builds the scene in a headless client; a seed whose scene cannot be built, or whose find-and-tray-stack scene lacks at least one visible and one hidden target, is rejected with a `[pre-flight] seed N rejected` line on stderr and the process exits with status 1 before it creates a run directory. The pre-flight judges constructibility and the tray-stack role split only; it does not judge whether a scene is winnable. A cell that exits before it creates a run directory has no summary of its own, so sweep seed lists must be **pre-vetted** (see the corpus below), or such cells counted explicitly as scene failures. Anything else silently shrinks an arm's effective N. `--allow-unwinnable` downgrades the tray-stack role-split rejection to a warning for inspection; it is never used in a sweep.
 
@@ -164,9 +164,9 @@ followed by every other field found in the cell summaries, sorted by name: the `
 
 ---
 
-## Figures (`eval_plotter.py`)
+## Figures (`evaluation/eval_plotter.py`)
 
-`eval_plotter.py` reads a sweep's `aggregated.csv` (and the `aggregated.jsonl` beside it for the list-valued fields) and writes PNG figures plus summary tables into the same directory. Every row carries a **variant**: `uniform` for the uniform baseline, `semantic` for the semantic baseline at its default floor, and `semantic+mbs<size>` for a semantic cell with an explicit `--min-boxel-size` (for example `semantic+mbs0.05`). Figures that compare arms draw one series per variant. The plotter detects the matrix shape and takes one of two paths.
+`evaluation/eval_plotter.py` reads a sweep's `aggregated.csv` (and the `aggregated.jsonl` beside it for the list-valued fields) and writes PNG figures plus summary tables into the same directory. Every row carries a **variant**: `uniform` for the uniform baseline, `semantic` for the semantic baseline at its default floor, and `semantic+mbs<size>` for a semantic cell with an explicit `--min-boxel-size` (for example `semantic+mbs0.05`). Figures that compare arms draw one series per variant. The plotter detects the matrix shape and takes one of two paths.
 
 ### Default-Matrix Path (grouped bars)
 
@@ -222,13 +222,13 @@ The resolution figure and the summary tables always use every row. `tools/regen_
 
 ---
 
-## The Pre-Vetted Seed Corpus (`collect_eval_corpus.py`)
+## The Pre-Vetted Seed Corpus (`evaluation/collect_eval_corpus.py`)
 
-The corpus presets need every cell to be a *constructable* scene, and the semantic and uniform baselines must run on **identical** problem distributions for the comparison to be valid. `collect_eval_corpus.py` produces `eval_corpus.json`, a pre-vetted list of seeds satisfying both requirements and shared by every comparison that uses it.
+The corpus presets need every cell to be a *constructable* scene, and the semantic and uniform baselines must run on **identical** problem distributions for the comparison to be valid. `evaluation/collect_eval_corpus.py` produces `evaluation/eval_corpus.json`, a pre-vetted list of seeds satisfying both requirements and shared by every comparison that uses it.
 
 For each candidate seed it probes **9 scene configurations**: random-pairs with 2, 3 and 4 occluders for the holding goal, the same three with one extra distractor and the tray for find-and-tray-stack, and stack with 3, 4 and 5 cubes. A seed is **accepted** only if all 9 probes successfully construct their scene; any failure rejects the seed. Each probe builds its scene in a headless `BoxelTestEnv`, and the probes run in parallel via a `ProcessPoolExecutor`.
 
-The committed `eval_corpus.json` has `schema_version: 1` and 192 accepted seeds from 300 candidates (seeds 0 to 299, 2700 probes, 108 seeds rejected). The corpus presets use its first 30 seeds. `eval_corpus_2026-05-15.json` is the list probed on 2026-05-15 (202 accepted seeds from 600 candidates), kept for reference. `eval_runner.py` reads `eval_corpus.json` when it starts, for every preset, so the file must be present, and running `collect_eval_corpus.py` without `--output` replaces the list that every corpus preset uses. The script exits with status 1 when fewer than `--n-corpus` seeds pass.
+The committed `evaluation/eval_corpus.json` has `schema_version: 1` and 192 accepted seeds from 300 candidates (seeds 0 to 299, 2700 probes, 108 seeds rejected). The corpus presets use its first 30 seeds. `evaluation/eval_corpus_2026-05-15.json` is the list probed on 2026-05-15 (202 accepted seeds from 600 candidates), kept for reference. `evaluation/eval_runner.py` reads `evaluation/eval_corpus.json` when it starts, for every preset, so the file must be present, and running `evaluation/collect_eval_corpus.py` without `--output` replaces the list that every corpus preset uses. The script exits with status 1 when fewer than `--n-corpus` seeds pass.
 
 | Flag | Default | Description |
 |------|---------|-------------|
@@ -236,7 +236,7 @@ The committed `eval_corpus.json` has `schema_version: 1` and 192 accepted seeds 
 | `--start-seed` | `0` | First candidate seed. |
 | `--max-candidates` | `500` | Maximum candidates to probe. |
 | `--workers` | `min(4, cpus-1)` | Parallel probe workers. |
-| `--output` | `eval_corpus.json` | Output file. |
+| `--output` | `eval_corpus.json` | Output file, relative to the current directory. The runner reads `evaluation/eval_corpus.json`, so from the repository root the default writes a second file that no preset reads; pass `--output evaluation/eval_corpus.json` to replace the committed list. |
 
 ---
 
@@ -246,7 +246,7 @@ The evaluation compares the **semantic** discretization against the uniform voxe
 
 ### Uniform-Voxelization Baseline
 
-Selected with `--baseline uniform`, this replaces the adaptive octree with a static uniform grid (`uniform_grid.py`) and skips cell merging: only the label of each cell changes between replans, and the lattice stays fixed. It is the direct, like-for-like comparison: same pipeline, same planner, only the free-space representation differs. The cell edge is `--uniform-cell-size` (default 0.05 m), raised to the scene's auto cell, the largest object axis plus 1 cm with trays excluded, when that is larger, because a cell smaller than the largest object leaves `boxel_fits` ungroundable. The semantic baseline's smallest leaf is the same auto cell unless `--min-boxel-size` is given, so by default both arms share one smallest boxel size. The runner sweeps both baselines side by side so every figure can show the semantic-vs-uniform contrast. See [Spatial Reasoning](Spatial_Reasoning).
+Selected with `--baseline uniform`, this replaces the adaptive octree with a static uniform grid (`world/uniform_grid.py`) and skips cell merging: only the label of each cell changes between replans, and the lattice stays fixed. It is the direct, like-for-like comparison: same pipeline, same planner, only the free-space representation differs. The cell edge is `--uniform-cell-size` (default 0.05 m), raised to the scene's auto cell, the largest object axis plus 1 cm with trays excluded, when that is larger, because a cell smaller than the largest object leaves `boxel_fits` ungroundable. The semantic baseline's smallest leaf is the same auto cell unless `--min-boxel-size` is given, so by default both arms share one smallest boxel size. The runner sweeps both baselines side by side so every figure can show the semantic-vs-uniform contrast. See [Spatial Reasoning](Spatial_Reasoning).
 
 ### Free-Space Resolution
 
@@ -256,7 +256,7 @@ Selected with `--baseline uniform`, this replaces the adaptive octree with a sta
 
 **TAMPURA** (Curtis et al., 2024, *arXiv:2403.10454*) is a TAMP-under-uncertainty system. Both systems sample geometry online. TAMPURA rebuilds a probabilistic sparse model from the current belief at every control step (`from_scratch: true` in `find_dice.yml`) and computes a risk-aware policy on it; its released code plans with SymK, a Fast Downward derived top-k planner. This system runs deterministic classical search inside PDDLStream, with stream sampling interleaved, and replans when a sense contradicts the optimistic plan. The difference in cost is a difference in planning machinery, not a split between an offline and an online phase.
 
-`eval_runner.py` has no TAMPURA arm: `--baseline` accepts only `semantic` and `uniform`. TAMPURA enters the evaluation in two ways.
+`evaluation/eval_runner.py` has no TAMPURA arm: `--baseline` accepts only `semantic` and `uniform`. TAMPURA enters the evaluation in two ways.
 
 - **A reference bar in the sweep figures.** `tampura_wallclock_comparison` plots two bars: the mean and standard deviation of `wall_clock_s` over the successful `holding` cells of the semantic baseline at its default floor, and TAMPURA's loop time on `find_dice` from a local re-run of 2026-05-26 (`archive/tampura_bridge_plan_2026-10-25/tampura_sweep_2026-05-26.json`): 166.0 ± 85.0 s over the 11 of 20 episodes that succeeded. The TAMPURA constants are written into the plotter. `holding` is the `find_dice` analogue: find a hidden object and pick it up. TAMPURA's published figure of 57 ± 38 s (Partial Observability, N = 20) is a per-step time that includes simulated controller execution, so it is not plotted beside a per-episode time.
 - **The bridge campaign.** Both systems run on `find_dice`, seed for seed, under one success criterion. The next sections describe it.
@@ -278,7 +278,7 @@ On the cluster, `tools/cluster/acceptance_dist.sbatch` runs a reference snapshot
 
 ## TAMPURA Bridge Campaigns
 
-The bridge runs this pipeline inside TAMPURA's own world, so the two systems are scored on one task, with TAMPURA's seeds, scene files, rollout, belief update and success criterion. The honesty rules of the comparison: no welds, no teleports of task objects or of the robot, no ground-truth reads that feed a decision, the planner exactly as in the main pipeline, TAMPURA's source untouched. The pre-registered protocol is the evaluation-protocol section ("EVAL PROTOCOL") of the bridge plan in `PAPER_AUDIT.txt`; the plan, its review rounds and the evidence of each decision are in `archive/tampura_bridge_plan_2026-10-25/`.
+The bridge runs this pipeline inside TAMPURA's own world, so the two systems are scored on one task, with TAMPURA's seeds, scene files, rollout, belief update and success criterion. The honesty rules of the comparison: no welds, no teleports of task objects or of the robot, no ground-truth reads that feed a decision, the planner exactly as in the main pipeline, TAMPURA's source untouched. The pre-registered protocol is the evaluation-protocol section ("EVAL PROTOCOL") of the bridge plan in `docs/PAPER_AUDIT.txt`; the plan, its review rounds and the evidence of each decision are in `archive/tampura_bridge_plan_2026-10-25/`.
 
 ### The Task and the Two Arms
 
@@ -307,7 +307,7 @@ The bridge runs this pipeline inside TAMPURA's own world, so the two systems are
 
 | Command | Checks |
 |---------|--------|
-| `static` | Over the campaign's import graph: every PyBullet call that writes world or robot state and every ground-truth read must be on the reviewed allowlist `tools/bridge_gates_allowlist.txt`; no scene literal (cup, die and category names, problem files); `pddlstream` imported only by `pddlstream_planner.py` and `streams.py`; and a naming lint over the bridge and campaign files. The allowlist lists each reviewed call with its file, function, line and reason, among them the two `resetJointState` calls of `arm_eye.py` that put the arm at its start configuration for `--eye arm` (its own world and the plan twin). |
+| `static` | Over the campaign's import graph: every PyBullet call that writes world or robot state and every ground-truth read must be on the reviewed allowlist `tools/bridge_gates_allowlist.txt`; no scene literal (cup, die and category names, problem files); `pddlstream` imported only by `planning/pddlstream_planner.py` and `planning/streams.py`; and a naming lint over the bridge and campaign files. The allowlist lists each reviewed call with its file, function, line and reason, among them the two `resetJointState` calls of `sensing/arm_eye.py` that put the arm at its start configuration for `--eye arm` (its own world and the plan twin). |
 | `domain` | The hashes of the live domain and stream files, and that the generated domain `pddl/domain_pddlstream_m8.pddl`, which an M8 run loads, equals the live domain plus M8's declared delta as `tools/gen_bridge_domain.py` writes it. The same for the two look domains (`pddl/domain_pddlstream_look.pddl` and `pddl/domain_pddlstream_look_centred.pddl`): each must equal the live domain plus M8's delta plus the look delta, as `look_domain.generate` writes it. The stream file is always the live one. |
 | `ledger RUN_DIR [--m7 on\|off]` | From a run ledger: the executed steps are the planned steps in order with every early end labelled, each commanded place target is the planned boxel's centre, every shadow belief change names its observation channel, every sense step has its classified outcome (G15) and every look step its `look_reveals` and `look_result` rows (G15L), the run loaded the domain its switches require (for a run with a look, the look domain of its mode), the driver's clock and seed hygiene, the scene map, and the counters of the runtime hooks (all zero). The channels are `planned_sense_render`, `sweep_render`, `lost_caster_render`, `strike_park`, `observed_before_placement`, `planned_look_render` (a look's named regions only) and `suspension_over` (a region back to unknown after an F9 suspension, only while a suspension is open); `rediscovery_render` has no writer in the code and fails the gate if a row names it. With M7 on, the gate also reads each `contains_nontarget` sense through its `sense_discovery` rows: a sensed region removed at an F9 give-up, removed with nothing recast and nothing parked, or neither removed nor parked fails. |
 | `allowlist-draft` | Prints the allowlist lines for the hits of the static scan, as a draft for review. |
@@ -360,7 +360,7 @@ Campaigns run on a Slurm cluster (a CPU partition, exclusive nodes for the campa
 
 ### Die-Slip Evaluation (`tools/slip_eval.py`)
 
-`tools/slip_eval.py` evaluates the die-slip fixes of PAPER_AUDIT BF#59 (the switches of `slip_fixes.py`, described in [Execution Pipeline](Execution_Pipeline)) on TAMPURA's `find_dice`, arm O alone, headless and serial, from a code snapshot. An arm is a set of fixes: `base` switches none on, `a+b` the fixes `a` and `b` together; every seed runs under every arm. The seeds are the outer loop of a repetition, so one seed's arms run back to back under the same machine conditions. The replicated seeds (`--rep-seeds`) run `--reps` times, every other seed once: repetition 0 covers every seed and the later ones the replicated seeds, so a cut job still holds a complete first pass. Each episode is the bridge driver with `--allow-g19-mismatch 1` on the laptop; on the cluster the pinned scene map matches.
+`tools/slip_eval.py` evaluates the die-slip fixes of PAPER_AUDIT BF#59 (the switches of `acting/slip_fixes.py`, described in [Execution Pipeline](Execution_Pipeline)) on TAMPURA's `find_dice`, arm O alone, headless and serial, from a code snapshot. An arm is a set of fixes: `base` switches none on, `a+b` the fixes `a` and `b` together; every seed runs under every arm. The seeds are the outer loop of a repetition, so one seed's arms run back to back under the same machine conditions. The replicated seeds (`--rep-seeds`) run `--reps` times, every other seed once: repetition 0 covers every seed and the later ones the replicated seeds, so a cut job still holds a complete first pass. Each episode is the bridge driver with `--allow-g19-mismatch 1` on the laptop; on the cluster the pinned scene map matches.
 
 An arm can carry a driver flag after an `@`: `a+b@corridor_object` runs the fixes `a` and `b` with the driver flag that the table `ARM_FLAGS` names for `corridor_object` (`--corridor-test object`). The table is fixed, an unknown flag name or one the snapshot's driver does not have fails before any episode, and an arm stays a name in the record.
 
@@ -388,7 +388,7 @@ Both arms on find_dice scenes made by TAMPURA's own generator (see **Generated S
 
 Options: `--report DIR [DIR ...]`, `--snapshot`, `--out`, `--seeds`, `--reps` (default 2), `--cap` (default 600 s; the cluster job passes 900 s), `--python-o` (arm O's interpreter), `--venv-t`, `--tampura-work`, `--shots`, `--arms`, `--snapshot-o2`, `--o-args`, `--min-avail-gb`, `--peak-report-gb`, `--t-headline`. `--o-args` is one quoted string of extra pipeline flags for arm O and O2, for example the camera (`'--interior-regions on --look boxel --eye arm'`); it is recorded in `metadata.json`. Arm T never takes it, so a run with `--o-args` compares an arm O with another camera against TAMPURA on the same scenes.
 
-Every run that is not a counted success keeps its last two camera views and a `meta.json` under `OUT/failures/<arm>_s<seed>_r<rep>_a<attempt>/` (arm T's from its `RolloutHistory`, arm O's two fixed overview cameras over the table, `overview_final.png` and `overview_final_top.png`, written by the bridge driver after the rollout with the target ringed where the world eye's last record puts it, and its last eye images); `--shots all` keeps the views of successes too, `none` takes none. `--report OUT [OUT ...]` prints the tables of finished result directories. PAPER_AUDIT BF#63 records two runs of this evaluation on 40 generated scenes (seeds 100 to 139, 900 s cap): arm O solved 57 of 80 counted episodes in both runs, arm T 46 of 76 in the second run (those runs scored arm T by TAMPURA's own reward and re-ran an uncounted episode once). Arm O's view in both runs was the fixed camera at the pose of TAMPURA's home wrist camera (the `--eye fixed` setting, the default); the arm camera (`arm_eye.py`, `--eye arm`) is a separate setting that these runs did not use (see [Look and Arm Camera](Look_and_Arm_Camera)).
+Every run that is not a counted success keeps its last two camera views and a `meta.json` under `OUT/failures/<arm>_s<seed>_r<rep>_a<attempt>/` (arm T's from its `RolloutHistory`, arm O's two fixed overview cameras over the table, `overview_final.png` and `overview_final_top.png`, written by the bridge driver after the rollout with the target ringed where the world eye's last record puts it, and its last eye images); `--shots all` keeps the views of successes too, `none` takes none. `--report OUT [OUT ...]` prints the tables of finished result directories. PAPER_AUDIT BF#63 records two runs of this evaluation on 40 generated scenes (seeds 100 to 139, 900 s cap): arm O solved 57 of 80 counted episodes in both runs, arm T 46 of 76 in the second run (those runs scored arm T by TAMPURA's own reward and re-ran an uncounted episode once). Arm O's view in both runs was the fixed camera at the pose of TAMPURA's home wrist camera (the `--eye fixed` setting, the default); the arm camera (`sensing/arm_eye.py`, `--eye arm`) is a separate setting that these runs did not use (see [Look and Arm Camera](Look_and_Arm_Camera)).
 
 ### Draw-Equivalence Check (`tools/draw_equiv_run.py`, `tools/draw_equiv_compare.py`)
 
@@ -439,9 +439,9 @@ The stop rule: `MemAvailable` under the limit (4 GB, `--min-avail-gb`) at any re
 
 ### Tabletop Benchmark of Two Code States (`tools/p6_*`)
 
-The benchmark runs the matrix scenes (random-pairs with the holding and find-and-tray-stack goals at 2, 3 and 4 occluders, stack at heights 2, 3 and 4; semantic baseline, auto cell size, unit costs off, one episode per cell) for two code states, A (the current code) and B (the code of the thesis), each through its own `eval_runner.py`.
+The benchmark runs the matrix scenes (random-pairs with the holding and find-and-tray-stack goals at 2, 3 and 4 occluders, stack at heights 2, 3 and 4; semantic baseline, auto cell size, unit costs off, one episode per cell) for two code states, A (the current code) and B (the code of the thesis), each through its own `evaluation/eval_runner.py`.
 
-- `tools/p6_slots.py` fixes the seed slots. Slot i (0 to 29) is one seed index: arm B runs the seed `S_B[i]` of the thesis list (the first 30 seeds of `eval_corpus_2026-05-15.json`) on every cell; arm A runs `S_A[i]` (the first 30 seeds of `eval_corpus.json`) on random-pairs and `S_B[i]` on stack, so that stack cells line up with the thesis sweep. A slot has 9 cells per arm; a job takes two slots (15 jobs) and the arm order alternates by slot parity.
+- `tools/p6_slots.py` fixes the seed slots. Slot i (0 to 29) is one seed index: arm B runs the seed `S_B[i]` of the thesis list (the first 30 seeds of `evaluation/eval_corpus_2026-05-15.json`) on every cell; arm A runs `S_A[i]` (the first 30 seeds of `evaluation/eval_corpus.json`) on random-pairs and `S_B[i]` on stack, so that stack cells line up with the thesis sweep. A slot has 9 cells per arm; a job takes two slots (15 jobs) and the arm order alternates by slot parity.
 - `tools/cluster/p6_run.py --arm A|B --slot N --out DIR [--timeout 1800] [--set slot|smoke|all] [--only-tags ...] [--dry-run] [--min-avail-gb] [--peak-report-gb] [--fresh-stream-stats]` runs one slot through the arm's own runner, from the arm's code directory. The cells are injected into the runner's `MATRIX_PRESETS` as the preset `p6-slot` and no `--extra-arg` is passed (an argument that overrides a cell's knob turns the cell into a `summary_mismatch` stub). The runner's `run_cell` is wrapped at run time for the memory record (`mem_cells.jsonl`), so the arm's files stay unedited. `--fresh-stream-stats` removes PDDLStream's `statistics/` folder in the arm's code directory before every cell, so no cell starts from the stream times of the cells before it.
 - `tools/cluster/p6_tabletop.sbatch` runs one job: two slots, both arms, one pipeline at a time. Each arm's snapshot is copied to the node's disk and its files are checked against the hashes of the read-only snapshot before the first cell and after the last (a failed check marks the job void); an I/O probe times a file open on the shared volume and a 4 kB write with fsync on it and on the local disk every 20 s (`io_probe.tsv`); the job's result is one tarball. Modes: a job number, `smoke` (three cells through B then A, then `tools/p6_smoke_check.py`), or `redo` with a list file (the final pass for cells that did not count).
 - `tools/p6_smoke_check.py SMOKE_FOLDER` is the smoke's verdict. It stops (exit 3) when arm B's first-replan boxel counts of the three cells (holding 2/2/13, tray-stack 4/5/16, stack 3/3/16 as object/shadow/free-space) differ from the thesis sweep's rows, or a smoke cell produced no pipeline summary; it pauses (exit 4) when the median wall-time ratio of B's cells to the sweep's exceeds 3.0; otherwise it passes (exit 0).
@@ -468,21 +468,21 @@ Scheduled tasks on the development machine run `prune_screenshots.ps1` daily at 
 ## Typical Workflow
 
 ```bash
-# 1. (once) build the pre-vetted seed corpus (writes eval_corpus.json; pass --output to keep the committed list)
-python3 collect_eval_corpus.py
+# 1. (only to rebuild the committed seed corpus; the repository already has it)
+python3 evaluation/collect_eval_corpus.py --output evaluation/eval_corpus.json
 
 # 2. run a sweep (from the repository root)
-python3 eval_runner.py --matrix scalability
+python3 evaluation/eval_runner.py --matrix scalability
 
 # 3. render figures and tables
-python3 eval_plotter.py eval_results/sweep_<timestamp>_scalability/aggregated.csv
+python3 evaluation/eval_plotter.py eval_results/sweep_<timestamp>_scalability/aggregated.csv
 ```
 
 The full thesis sweep is one pass of `canonical-full` into a fresh directory:
 
 ```bash
-python3 eval_runner.py --matrix canonical-full --timeout 1800 --output eval_results/sweep_<name>
-python3 eval_plotter.py eval_results/sweep_<name>/aggregated.csv --headline-only
+python3 evaluation/eval_runner.py --matrix canonical-full --timeout 1800 --output eval_results/sweep_<name>
+python3 evaluation/eval_plotter.py eval_results/sweep_<name>/aggregated.csv --headline-only
 ```
 
 Running the TAMPURA campaign:

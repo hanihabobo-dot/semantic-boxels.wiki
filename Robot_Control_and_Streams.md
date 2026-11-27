@@ -4,7 +4,7 @@
 
 ## Overview
 
-This page documents the low-level robot control utilities and the PDDLStream stream generators that bridge symbolic planning with physical geometry. The robot control layer (`robot_utils.py`) provides Franka Panda constants and a robot model resolved by name, inverse kinematics, collision checking, motor actuation (including the tactile gripper close), and the wrist-camera mount. The stream layer (`streams.py`) wraps these into lazy generators that PDDLStream calls during planning to produce grasps, IK solutions, and collision-free trajectories.
+This page documents the low-level robot control utilities and the PDDLStream stream generators that bridge symbolic planning with physical geometry. The robot control layer (`acting/robot_utils.py`) provides Franka Panda constants and a robot model resolved by name, inverse kinematics, collision checking, motor actuation (including the tactile gripper close), and the wrist-camera mount. The stream layer (`planning/streams.py`) wraps these into lazy generators that PDDLStream calls during planning to produce grasps, IK solutions, and collision-free trajectories.
 
 Four streams exist, declared in `pddl/stream.pddl`: `sample-grasp`, `compute-kin`, `compute-stack-kin`, and `plan-motion`. The `boxel_fits` facts and the observation-configuration facts are static init facts computed in `_build_init` (by its `_facts_boxel_fits` and `_facts_m8` builders), not streams. The streams run against the plan client, a DIRECT-mode PyBullet world that mirrors the scene (see "The Planning World" under Motion Planning); the executor calls the `robot_utils` functions on the executing client.
 
@@ -14,9 +14,9 @@ M8, M9 and M10 name the model tweaks described in [Planning System](Planning_Sys
 
 ## Franka Panda Constants
 
-**Module:** `robot_utils.py`
+**Module:** `acting/robot_utils.py`
 
-Panda-specific values are defined once in `robot_utils.py` and imported by all consumers. The joint and link indices describe pybullet_data's `franka_panda/panda.urdf`, the robot of our scenes. Runtime code does not index the Panda with them: it reads the robot model below, which resolves the indices by name.
+Panda-specific values are defined once in `acting/robot_utils.py` and imported by all consumers. The joint and link indices describe pybullet_data's `franka_panda/panda.urdf`, the robot of our scenes. Runtime code does not index the Panda with them: it reads the robot model below, which resolves the indices by name.
 
 | Constant | Value | Explanation |
 |----------|-------|-------------|
@@ -54,7 +54,7 @@ pybullet_data's Panda resolves to `PANDA_PYBULLET_DATA` (arm joints 0 to 6, fing
 
 ### Wrist Camera
 
-`robot_utils.py` declares the wrist camera as a rigid mount on `panda_hand`, as TAMPURA's Panda carries it (its `camera_frame` joint): `WRIST_CAMERA_XYZ` and `WRIST_CAMERA_RPY` give the hand-to-camera transform, and the intrinsics are 640 x 480 pixels, a vertical field of view of 2 atan(240 / 525) (about 49.1 degrees), near 0.02 m, far 5.0 m. Our Panda has no such link, so both robots use this one declared mount. `wrist_camera_pose(robot_id, physics_client)` is the hand's forward kinematics times the mount (proprioception, never a simulator object read), and `wrist_camera_matrices(camera_pose)` returns the view and projection matrices with the optical axis along +z and image up along -y (a world-z up vector is degenerate for a straight-down camera). `observe_views.wrist_render` uses them for the observation action and the observation-configuration facts; see [Planning System](Planning_System) and [Execution Pipeline](Execution_Pipeline).
+`acting/robot_utils.py` declares the wrist camera as a rigid mount on `panda_hand`, as TAMPURA's Panda carries it (its `camera_frame` joint): `WRIST_CAMERA_XYZ` and `WRIST_CAMERA_RPY` give the hand-to-camera transform, and the intrinsics are 640 x 480 pixels, a vertical field of view of 2 atan(240 / 525) (about 49.1 degrees), near 0.02 m, far 5.0 m. Our Panda has no such link, so both robots use this one declared mount. `wrist_camera_pose(robot_id, physics_client)` is the hand's forward kinematics times the mount (proprioception, never a simulator object read), and `wrist_camera_matrices(camera_pose)` returns the view and projection matrices with the optical axis along +z and image up along -y (a world-z up vector is degenerate for a straight-down camera). `observe_views.wrist_render` uses them for the observation action and the observation-configuration facts; see [Planning System](Planning_System) and [Execution Pipeline](Execution_Pipeline).
 
 **Aimed poses.** `observe_views.look_at_pose(position, target, yaw)` builds the camera pose at `position` with its optical axis through `target`, rolled so that the image's x axis follows the world direction `(cos yaw, sin yaw, 0)` made perpendicular to the axis; straight over the target it is the straight-down look pose. `observe_views.look_candidates(standoffs, offsets, yaws, azimuths)` lists the poses a look tries as `(standoff, offset, azimuth, yaw)`, standoffs outermost: an offset of 0 is straight over the box centre, a larger offset places the camera that far horizontally from the centre, toward the robot base (`azimuth` 0) or to either side (`azimuth` +/- pi/2), aimed at the centre. `ObserveViews.look_configs` runs IK for the hand at each pose (`solve_ik` with the hand pose from the declared mount), checks the configuration for collisions in the plan twin, then requires the whole box inside the image with `LOOK_IMAGE_MARGIN_PX` = 8 px to spare and no lattice point hidden by another body or by the fingers; `last_look_notes` records the verdict of every pose (`removed`, `no_ik`, `collision`, `frame`, `blocked`, `ok`). The default tuples, `LOOK_STANDOFFS` = (0.20, 0.30) m over the top of the box, `LOOK_OFFSETS` = (0.0,) and `LOOK_WRIST_YAWS` = (0, pi / 2), give the straight-down looks. The look configurations are static init facts from the plan twin, not streams; `stream.pddl` is unchanged by the look domains. With `--eye arm` (which needs `--look boxel` or `--look centred`) the same wrist pose, the hand's forward kinematics times the declared mount, is the pose of the overview camera too (`arm_eye.start_camera`). The look action, its view selection and the arm camera as the robot's eye are described in [Look and Arm Camera](Look_and_Arm_Camera).
 
@@ -62,7 +62,7 @@ pybullet_data's Panda resolves to `PANDA_PYBULLET_DATA` (arm joints 0 to 6, fing
 
 ## Inverse Kinematics
 
-### `solve_ik()` (`robot_utils.py`)
+### `solve_ik()` (`acting/robot_utils.py`)
 
 The execution-side IK solver. The executor uses it for the contact and lift waypoints of pick, place, and stack and for the pick's horizontal re-aim; `compute_kin_solution` uses it to check that a certified approach has a reachable contact pose; `ObserveViews` uses it for the wrist look and retract configurations.
 
@@ -79,7 +79,7 @@ solve_ik(robot_id, target_pos, target_orn=None, physics_client=0, seed=None)
 5. **FK-verify with refinement:** set the candidate joints, read the end-effector pose with `computeForwardKinematics=True`, and accept only a solution within **10 mm** of the Cartesian target and within `IK_ORN_TOL_DEG` = **10 degrees** of the requested orientation (a yawed grasp that is right in position but not in rotation would pass planning and fail the physical descent). If the candidate misses the gate, re-invoke the solver seeded from its own output (up to 2 refinement rounds) before rejecting: PyBullet's iterative IK routinely stalls 15 to 25 mm short near the workspace boundary, and restarts recover convergence when the pose is reachable.
 6. Restore the original joint state; return a 7-element array of joint angles, or `None` on failure.
 
-The default orientation is gripper-straight-down (`p.getQuaternionFromEuler([0, pi, 0])`); a yawed grasp passes `[0, pi, yaw]`. The call is wrapped in a `RenderingLock`. The stream-side `_pybullet_ik()` (`streams.py`) applies the identical position gate, orientation gate, and refinement, so planning certifies at execution standard.
+The default orientation is gripper-straight-down (`p.getQuaternionFromEuler([0, pi, 0])`); a yawed grasp passes `[0, pi, yaw]`. The call is wrapped in a `RenderingLock`. The stream-side `_pybullet_ik()` (`planning/streams.py`) applies the identical position gate, orientation gate, and refinement, so planning certifies at execution standard.
 
 ### Multi-Seed IK in Streams
 
@@ -89,7 +89,7 @@ The default orientation is gripper-straight-down (`p.getQuaternionFromEuler([0, 
 
 ## Collision Checking
 
-### `is_config_collision_free()` (`robot_utils.py`)
+### `is_config_collision_free()` (`acting/robot_utils.py`)
 
 Checks whether a given arm configuration collides with the environment.
 
@@ -112,9 +112,9 @@ is_config_collision_free(
 
 > **The gripper exemption is blanket, and that has a cost.** `allow_gripper_collisions` exists because at a grasp the fingers must legitimately sit in clutter, but it exempts the gripper links against *every* body rather than only the one being grasped and its support, so a finger sweeping a neighbour is certified collision-free by construction. A stricter rule, exempting finger contacts only with the grasp target and its support and checking them strictly against everything else, is not implemented: it would reject approaches the blanket rule accepts, so it needs its own A/B.
 >
-> The exemption is not what breaks tall stacks. A height-4 trace shows the tower dying at the fourth-level placement: the gripper-held cube, still descending at about 0.7 m/s, reaches the top of the three-cube stack, which goes from upright to flat in roughly 0.28 s with all three cubes tilting in lockstep. What rams the tower is the object being carried rather than a link, which is why the arm's own collision checking never sees it: the executed descent is a straight drop to the release height at transit speed, and the cargo's swept volume during that drop is not what `plan_motion` certified. A contact-terminated placement, approaching the support slowly and stopping on contact the way the grasp does, is the open remedy. The analysis is recorded in `PAPER_AUDIT.txt`.
+> The exemption is not what breaks tall stacks. A height-4 trace shows the tower dying at the fourth-level placement: the gripper-held cube, still descending at about 0.7 m/s, reaches the top of the three-cube stack, which goes from upright to flat in roughly 0.28 s with all three cubes tilting in lockstep. What rams the tower is the object being carried rather than a link, which is why the arm's own collision checking never sees it: the executed descent is a straight drop to the release height at transit speed, and the cargo's swept volume during that drop is not what `plan_motion` certified. A contact-terminated placement, approaching the support slowly and stopping on contact the way the grasp does, is the open remedy. The analysis is recorded in `docs/PAPER_AUDIT.txt`.
 
-### `is_path_collision_free()` (`robot_utils.py`)
+### `is_path_collision_free()` (`acting/robot_utils.py`)
 
 ```python
 is_path_collision_free(
@@ -140,7 +140,7 @@ The finer check is the sounder test on paper, and the default is the measured on
 
 One residual is counted but not rejected. The RRT tree is grown with the relaxed rule applied per edge, and "the first and last 20% of the path" means nothing inside a 0.2 rad step, so an unsmoothed RRT path's interior waypoints are certified more permissively than a direct path would be. Rejecting them would strand the planner at pick and place poses where the fingers genuinely sit in clutter. With `--path-check-diag`, when a pick or place move ends in an RRT path of more than two waypoints, `plan_motion` counts the interior segments of that path that pass only with the gripper relaxed (deciding relaxation by where a segment sits along the whole path, not within itself) and, when the count is not zero, logs `n of m interior segment(s) of the executed path pass only with the gripper relaxed`. The count is off by default because it costs a strict check per interior segment of every trajectory the stream yields, and most yielded trajectories are never executed.
 
-### `detect_execution_collisions()` (`robot_utils.py`)
+### `detect_execution_collisions()` (`acting/robot_utils.py`)
 
 ```python
 detect_execution_collisions(robot_id, physics_client=0, held_body_id=None,
@@ -154,7 +154,7 @@ The execution-time counterpart: it checks the live simulation state, with no joi
 
 ## Motion Planning
 
-### `plan_motion()` (`streams.py`)
+### `plan_motion()` (`planning/streams.py`)
 
 The PDDLStream stream generator for collision-free trajectories. It validates both endpoints, then tries two strategies in order:
 
@@ -207,7 +207,7 @@ The same sync runs inside a plan whenever the world-integrity check after an act
 
 ## Grasp Sampling
 
-### `sample_grasp()` (`streams.py`)
+### `sample_grasp()` (`planning/streams.py`)
 
 The PDDLStream stream generator for grasp poses.
 
@@ -233,7 +233,7 @@ An object therefore gets at most two yaws times two clearances. If none fits, th
 
 ## Kinematic Solutions
 
-### `compute_kin_solution()` (`streams.py`)
+### `compute_kin_solution()` (`planning/streams.py`)
 
 The PDDLStream stream generator for IK solutions to grasp an object **at a boxel** (used by `pick` and `place`).
 
@@ -249,11 +249,11 @@ It certifies `(Config ?q)`, `(kin_solution ?o ?b ?g ?q)`, and `(config_for_boxel
 
 **Placement-candidate gate:** `_facts_boxel_fits` (called by `_build_init()`) applies the same envelope to the `(boxel_fits obj free)` PLACE candidates. A free boxel is offered for an object only if its centre lies within `reach_limit_m` horizontally of the base and the end-effector target the kin stream would aim at (the cell centre plus the lowest offset in `_GRASP_Z_OFFSETS` that clears the object's half-height + 1 cm) passes `ee_reachable`. Without the gate, the symbolic search could commit a plan to an unreachable placement and lose the whole search round when the binding fails; with it, unreachable placements never enter the search space. Shadow fits stay un-gated: hideability is not a reach property. See [Planning System](Planning_System).
 
-**Contact-pose check:** the executor does not lower to the certified approach pose; it solves a contact pose below it with `solve_ik` seeded from the approach configuration. For every distinct approach configuration the IK seeds produce, `compute_kin_solution` runs the same solve and does not certify a configuration whose contact pose has no IK (counted in `contact_ik_rejects`), so the planner never commits to a pick or place that the arm then aborts with the object already in hand. `contact_target(obj_id, boxel, grasp, aim_xy=None)` is the executor's rule: the boxel's centre (or `aim_xy`, when the kin stream aimed at a region's reachable part) plus the grasp's xy offset, at `z = max(top - CONTACT_TOP_CLEARANCE, surface + contact_floor)`. At a pick (the object's own boxel) the top is the registry box's top; at a place, or a pick out of a region, it is the destination's surface plus the object's height (a pre-sense target without a box takes the class prior). The surface is the destination boxel's `surface_z`, else the object's, else `surface_z_default`. `CONTACT_TOP_CLEARANCE` is 5 mm; `contact_floor` is 35 mm by default, and `build_planner` (`planner_setup.py`) sets it (and `surface_z_default`, the table height) from the scene.
+**Contact-pose check:** the executor does not lower to the certified approach pose; it solves a contact pose below it with `solve_ik` seeded from the approach configuration. For every distinct approach configuration the IK seeds produce, `compute_kin_solution` runs the same solve and does not certify a configuration whose contact pose has no IK (counted in `contact_ik_rejects`), so the planner never commits to a pick or place that the arm then aborts with the object already in hand. `contact_target(obj_id, boxel, grasp, aim_xy=None)` is the executor's rule: the boxel's centre (or `aim_xy`, when the kin stream aimed at a region's reachable part) plus the grasp's xy offset, at `z = max(top - CONTACT_TOP_CLEARANCE, surface + contact_floor)`. At a pick (the object's own boxel) the top is the registry box's top; at a place, or a pick out of a region, it is the destination's surface plus the object's height (a pre-sense target without a box takes the class prior). The surface is the destination boxel's `surface_z`, else the object's, else `surface_z_default`. `CONTACT_TOP_CLEARANCE` is 5 mm; `contact_floor` is 35 mm by default, and `build_planner` (`planning/planner_setup.py`) sets it (and `surface_z_default`, the table height) from the scene.
 
-`over_region_facts()` in `pddlstream_planner.py` also calls `sample_grasp` and `compute_kin_solution` directly when it builds the init (with M8 and `--sense-over-region` on, both default on): for a target and a shadow region it takes the first grasp and the first configuration the streams would yield for the pick over that region, and when the eye's view of the region stays clear with the arm there, emits them as static facts so a plan can move there, sense, and pick without moving again. See [Planning System](Planning_System).
+`over_region_facts()` in `planning/pddlstream_planner.py` also calls `sample_grasp` and `compute_kin_solution` directly when it builds the init (with M8 and `--sense-over-region` on, both default on): for a target and a shadow region it takes the first grasp and the first configuration the streams would yield for the pick over that region, and when the eye's view of the region stays clear with the arm there, emits them as static facts so a plan can move there, sense, and pick without moving again. See [Planning System](Planning_System).
 
-### `compute_stack_kin_solution()` (`streams.py`)
+### `compute_stack_kin_solution()` (`planning/streams.py`)
 
 The PDDLStream stream generator for IK solutions to **stack one object on another** (used by `stack`).
 
@@ -275,7 +275,7 @@ Neither is wired as a PDDLStream stream. `_facts_boxel_fits` calls `test_boxel_f
 
 ## RenderingLock
 
-**Module:** `robot_utils.py` | **Class:** `RenderingLock`
+**Module:** `acting/robot_utils.py` | **Class:** `RenderingLock`
 
 A reference-counted context manager that disables PyBullet rendering around IK and collision-check calls to prevent visual flicker. The first `acquire` (count 0 -> 1) calls `configureDebugVisualizer(COV_ENABLE_RENDERING, 0)`; the last `release` (count 1 -> 0) re-enables it. Nested locks just adjust the counter. It wraps `solve_ik()`, `is_config_collision_free()`, `is_path_collision_free()`, and the IK inside the streams. Planning runs on the DIRECT plan client, where the toggle has no visible effect and no outer planning lock exists; the lock matters for the `solve_ik` calls the executor makes on the visible client.
 
@@ -283,9 +283,9 @@ A reference-counted context manager that disables PyBullet rendering around IK a
 
 ## Actuation
 
-Every stepping loop in `robot_utils.py` also calls `telemetry.tick()`, a no-op unless the world telemetry recorder is armed. The three gripper functions below report their command to the recorder through `telemetry.gripper_command()`: an open (`placing=True` when it is the release of a place or a stack, which the recorder's drop count must not count) or a close. `detect_execution_collisions()` and the executor's held-object checks (the both-pads assert at place and stack entry, the re-verify after the pick's lift, the carry hold check after a move made while holding; the last two read the pads through `held_pad_contacts` in `execution_hand.py`) also add to the run's counts (`world_counts`); the counts are recorded in the run summary and nothing reads them during the run.
+Every stepping loop in `acting/robot_utils.py` also calls `telemetry.tick()`, a no-op unless the world telemetry recorder is armed. The three gripper functions below report their command to the recorder through `telemetry.gripper_command()`: an open (`placing=True` when it is the release of a place or a stack, which the recorder's drop count must not count) or a close. `detect_execution_collisions()` and the executor's held-object checks (the both-pads assert at place and stack entry, the re-verify after the pick's lift, the carry hold check after a move made while holding; the last two read the pads through `held_pad_contacts` in `acting/execution_hand.py`) also add to the run's counts (`world_counts`); the counts are recorded in the run summary and nothing reads them during the run.
 
-### `move_robot_smooth()` (`robot_utils.py`)
+### `move_robot_smooth()` (`acting/robot_utils.py`)
 
 Moves the robot arm to a target configuration using position control with physics simulation.
 
@@ -302,7 +302,7 @@ The bound exists because a fixed step count per waypoint pair is independent of 
 
 **Endpoint convergence hold.** With `settle=True` the final target is held under position control until all joints are within 2 mrad or a 120-step cap expires. Streamed interpolation can undershoot the final pose by 10 to 20 mm of end-effector travel at awkward postures: harmless for transit, but a friction grasp needs lateral centering inside the roughly 10 mm descent clearance. The hold is opt-in at precision endpoints: the contact descents of pick, place, and stack, the pick's re-aim, and the last waypoint of a planned move. Intermediate trajectory waypoints stream with `settle=False`, because settling every waypoint degrades the motion into a converge-stop-converge stutter.
 
-### `hold_at_config()` (`robot_utils.py`)
+### `hold_at_config()` (`acting/robot_utils.py`)
 
 ```python
 hold_at_config(robot_id, target_joints, step_cap, rtol=1e-4, atol=1e-4, gui=False) -> (passed, steps)
@@ -310,7 +310,7 @@ hold_at_config(robot_id, target_joints, step_cap, rtol=1e-4, atol=1e-4, gui=Fals
 
 Holds position control toward `target_joints` (the same gains and force as `move_robot_smooth`) until the 7-joint readback passes `np.allclose(readback, target, rtol, atol)` or `step_cap` steps have run. The caller owns the test; the hold only gives the arm the time to meet it. The pipeline uses it for a move to a declared goal configuration (see the last section).
 
-### `open_gripper()` / `close_gripper()` / `close_gripper_until_contact()` (`robot_utils.py`)
+### `open_gripper()` / `close_gripper()` / `close_gripper_until_contact()` (`acting/robot_utils.py`)
 
 Control the parallel-jaw gripper.
 
@@ -326,7 +326,7 @@ Control the parallel-jaw gripper.
 
 `squeeze` defaults to `GRIP_SQUEEZE` = **0.0005 m** (0.5 mm). `main()` sets it every run from `--grip-squeeze-mm` (default 0.5; 3 selects the larger squeeze, and other values in millimetres are accepted for watching only and are not measured). The squeeze is an overdrive of the position controller, and a large one overdrives a light body: in a probe over 96 workspace cells, a 5 g die stayed held to the home pose in 93 cells at 0.5 mm against 1 cell at 3 mm, where the overdrive pushes the pads into the die until it is expelled on the move home.
 
-**How `execute_pick` uses them.** The pick aims at the registry estimate of the object (re-observed once before the descent), never at the simulator's pose. With `--eye arm` the re-observation is an arm-camera image, and the estimate is re-posed from it only when the fresh detection lies wholly in that image (`arm_eye.in_frame`); a detection the frame cuts leaves the believed box as it is. Likewise `_observe_release` (`execution_render.py`) after a place or stack judges the released object only when both of its detections lie wholly in their images, and otherwise accepts the release on the tactile checks:
+**How `execute_pick` uses them.** The pick aims at the registry estimate of the object (re-observed once before the descent), never at the simulator's pose. With `--eye arm` the re-observation is an arm-camera image, and the estimate is re-posed from it only when the fresh detection lies wholly in that image (`arm_eye.in_frame`); a detection the frame cuts leaves the believed box as it is. Likewise `_observe_release` (`acting/execution_render.py`) after a place or stack judges the released object only when both of its detections lie wholly in their images, and otherwise accepts the release on the tactile checks:
 
 1. The fingers are narrowed to the **pre-grasp aperture** with `close_gripper`, before the align and the descent, so the narrower sweep keeps the pads from clipping neighbours: `min(finger limit, pinch half-extent + 0.008 m)`. The pinch half-extent is the estimated box's half-extent along the pinch axis the grasp's yaw selects (with a fitted pose, the wider of the fitted rectangle and the registry box along the pads). With the aperture rule on (`--pick-aperture-from-pose`, default on) and a pose belief, the opening widens by the pose uncertainty: `min(finger limit, pinch half-extent + pose_radius + 0.008 m)`, and it is fully open while the pose is unknown (`pose_radius` infinite).
 2. A horizontal re-aim at the approach altitude, then a strictly vertical descent to the contact height (the estimate's top minus 5 mm, floored at the table plus the pick contact floor), both with `settle=True`. The IK solves are seeded from the planner's configuration, so they stay in its branch; a contact IK failure aborts into a replan.
@@ -345,7 +345,7 @@ The TAMPURA bridge (`tampura_bridge/`) runs the whole pipeline as one TAMPURA ac
 - **Robot model.** `execute_fn` resolves the model by name and installs it with `use_robot_model()`, so the controllers address TAMPURA's fingers (12 and 13) and end effector (14) by name.
 - **Physics set-up.** Before any physics step, `d9_setup` sets gravity, the 1/240 s timestep, every task body's class mass, inertia, and friction, our pad friction (`lateralFriction` 1.2), and the finger opening (0.04 m) on the executing client. With `solver_iters` on it also sets `SOLVER_ITERATIONS` there, and with `force_hold` on it creates the finger gear constraint (before any step, in the `setup` phase). It configures the run's `--slip-fixes` first, because it runs before `main()`.
 - **Home configuration.** `set_home_joints()` gives `q_home` TAMPURA's default arm joints instead of `REST_POSES`, and the goal gains `(at_config q_home)`. A move to `q_home` ends with `hold_at_config()` for at most 52 steps (`HOME_HOLD_STEP_CAP`), and then TAMPURA's at-home test (`np.allclose`, `rtol = atol = 1e-4`) judges the joint readback. A miss makes a fresh `q_readback_<k>` configuration that the planner corrects from; two consecutive planned moves to `q_home` that miss end the episode (`home_not_reached`).
-- **Held cargo.** With `held_cargo_resolve`, every move made while holding is re-planned from the readback with the held body as cargo: `held_cargo_config()` (`execution.py`) carries the body's plan-client id as `held_body_ids` and `ignored_body_ids`, and the end-effector-to-body offset the pick established (the plan's grasp xy, and a height from the held body's estimated box and the pick's contact rule), so `plan_motion` sweeps the cargo.
+- **Held cargo.** With `held_cargo_resolve`, every move made while holding is re-planned from the readback with the held body as cargo: `held_cargo_config()` (`acting/execution.py`) carries the body's plan-client id as `held_body_ids` and `ignored_body_ids`, and the end-effector-to-body offset the pick established (the plan's grasp xy, and a height from the held body's estimated box and the pick's contact rule), so `plan_motion` sweeps the cargo.
 - **Declared task inputs.** The pick contact floor is 13.2 mm above the table (`task_spec.PICK_CONTACT_FLOOR`: their fingertip collision geometry reaches 11.2 mm below `panda_grasptarget`, plus 2 mm of clearance) instead of 35 mm; `streams.contact_floor` follows it. The reach envelope keeps the defaults (`env.reach_envelope` is `None`).
 - **Gate hooks.** In a bridge run, `gate_hooks.py` wraps `solve_ik` and `move_robot_smooth`: arm motion, and IK on the executing robot, are accepted only inside a dispatched action, an IK solve must leave the arm bit-identical and take no physics step, and the collision checks must leave every task body's pose unchanged.
 

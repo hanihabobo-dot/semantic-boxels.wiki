@@ -6,15 +6,15 @@
 
 The spatial reasoning subsystem turns the scene camera's detections (the fixed camera, or the arm camera with `--eye arm`) into a typed spatial map of the workspace. It answers three questions: where the objects are (object boxels), what is hidden behind them (shadow boxels), and where the empty space is (free-space boxels). These three boxel types form the `BoxelRegistry` that the [Planning System](Planning_System) uses as its world model. Object boxels also carry a pose belief, a record of how well the believed centre is known, which decides when the planner may commit to a pick.
 
-Five modules build and maintain the map: `shadow_calculator.py`, `free_space.py`, `cell_merger.py`, `uniform_grid.py` and `reboxelize.py`. All of them operate directly on `BoxelData`. Five further modules describe how the map is observed and inspected, or add a hiding region of another kind:
+Five modules build and maintain the map: `world/shadow_calculator.py`, `world/free_space.py`, `world/cell_merger.py`, `world/uniform_grid.py` and `world/reboxelize.py`. All of them operate directly on `BoxelData`. Five further modules describe how the map is observed and inspected, or add a hiding region of another kind:
 
 | Module | Role |
 |--------|------|
-| `interior_regions.py` | The interior hiding region of a hollow body: the space under a cover (see Interior Hiding Regions). Off by default. |
-| `perception.py` | The per-object detections the object boxels are built from, and the sense grid: where a sense looks inside a shadow fragment and when an endpoint counts as hidden. |
-| `pose_belief.py` | The pose radius, the commit margin and the fusion of fitted rectangles. |
-| `observe_views.py` | The configurations from which the fixed camera sees a shadow region and from which the wrist camera sees an object. |
-| `world_eye.py` | Textual snapshots of the map and the belief, written to the run directory. |
+| `world/interior_regions.py` | The interior hiding region of a hollow body: the space under a cover (see Interior Hiding Regions). Off by default. |
+| `sensing/perception.py` | The per-object detections the object boxels are built from, and the sense grid: where a sense looks inside a shadow fragment and when an endpoint counts as hidden. |
+| `sensing/pose_belief.py` | The pose radius, the commit margin and the fusion of fitted rectangles. |
+| `sensing/observe_views.py` | The configurations from which the fixed camera sees a shadow region and from which the wrist camera sees an object. |
+| `world/world_eye.py` | Textual snapshots of the map and the belief, written to the run directory. |
 
 The map lives in two workspace windows. Both start at the table surface; free space reaches 0.5 m above it.
 
@@ -27,7 +27,7 @@ The map lives in two workspace windows. Both start at the table surface; free sp
 
 ## Shadow Calculation
 
-**Module:** `shadow_calculator.py`, **class:** `ShadowCalculator`
+**Module:** `world/shadow_calculator.py`, **class:** `ShadowCalculator`
 
 The shadow calculator computes the regions on the table that the camera cannot see because an object stands in front of them. The camera is the calculator's `camera_position`: the fixed camera with `--eye fixed` (the default). With `--eye arm` the observation camera is the arm camera, and the position follows it: `arm_eye.use_start_view` and `arm_eye.follow_arm` copy the arm camera's position into the calculator before every env render, and `register_new_detections` casts from the pose of the render it was given (see [Look and Arm Camera](Look_and_Arm_Camera)). These regions are where hidden targets might reside. `calculate_shadow_boxel(obj_boxel, obstacles, physics_client=None)` returns the fragments of one caster; the caller assigns their IDs.
 
@@ -101,7 +101,7 @@ The blocker census runs the same grid against one render and lists an object as 
 
 A fragment is cast when its caster enters the registry. The initial observation casts for every detected object (`generate_boxels`, casters in order of name, each carved against the other objects and the fragments cast before it). An object that a later render shows for the first time casts against the other objects and the existing fragments; an object discovered inside a sensed fragment casts against the other objects only. The search target casts no fragments when it is registered later, and the fragments of an object that a sense has rediscovered three times are not recast.
 
-A fragment keeps the geometry it was cast with until a sense shrinks it (see Partial reveal below). Moving the caster does not recompute it; the blocker census is recomputed instead, so `blocks_view_at` follows the relocation. The belief status of a fragment is `unknown`, `not_here`, `found` or `unresolved` (`belief.py`).
+A fragment keeps the geometry it was cast with until a sense shrinks it (see Partial reveal below). Moving the caster does not recompute it; the blocker census is recomputed instead, so `blocks_view_at` follows the relocation. The belief status of a fragment is `unknown`, `not_here`, `found` or `unresolved` (`sensing/belief.py`).
 
 ```mermaid
 flowchart TD
@@ -128,7 +128,7 @@ The wrist-camera observe action touches no fragment and no free cell; it re-pose
 
 ## Interior Hiding Regions
 
-**Module:** `interior_regions.py`, **switch:** `--interior-regions on|off` (default `off`)
+**Module:** `world/interior_regions.py`, **switch:** `--interior-regions on|off` (default `off`)
 
 A shadow fragment is the space behind an object. An object boxel is solid, so the space under a hollow body, such as an upside-down cup, would be no hiding place at all. An interior region adds that place. It is a `SHADOW` boxel with `region_kind = 'interior'` (a lateral fragment has `'lateral'`), and it is wired like a lateral fragment: registry, belief (status `unknown`), blocker census, planner facts, sense and its grid. The cover blocks the view, so the region is searched by moving the cover away and sensing or looking. Its ID is `interior_of_<object>`, with a `__NN` suffix when it is carved into several parts. `to_dict()` writes `region_kind` only for an interior region.
 
@@ -150,7 +150,7 @@ How the look action treats a cover that still stands over its region is describe
 
 ## Free Space Generation (Semantic Baseline)
 
-**Module:** `free_space.py`, **class:** `FreeSpaceGenerator`
+**Module:** `world/free_space.py`, **class:** `FreeSpaceGenerator`
 
 The free-space generator discretizes the safe workspace volume above the table into cells and keeps the cells that overlap no known boxel, neither an object nor a shadow. The surviving cells are the candidate placement locations for relocated occluders.
 
@@ -170,7 +170,7 @@ The algorithm is a **breadth-first octree subdivision**. The root covers the saf
 
 ### `min_resolution` and the Auto-Cell Clamp
 
-The constructor default for `min_resolution` is `0.035` m, but `build_world` in `world_setup.py` **overwrites it at run time**. It first computes `auto_cell = partition_extent(...) + 0.01` m, then sets the effective resolution by a three-way branch:
+The constructor default for `min_resolution` is `0.035` m, but `build_world` in `world/world_setup.py` **overwrites it at run time**. It first computes `auto_cell = partition_extent(...) + 0.01` m, then sets the effective resolution by a three-way branch:
 
 | Baseline | `--min-boxel-size` | Effective resolution |
 |----------|--------------------|----------------------|
@@ -178,7 +178,7 @@ The constructor default for `min_resolution` is `0.035` m, but `build_world` in 
 | `semantic` | given explicitly | the raw `--min-boxel-size` value (may be finer than `auto_cell`) |
 | `uniform` | not applicable | `max(--uniform-cell-size, auto_cell)` |
 
-`partition_extent(objects, target_extent)` (also in `world_setup.py`) is the largest extent of any object's size: the plane, table, robot, tray and bodies without a size are left out, and an occluder counts at its own size. When the scene declares a class size bound (`SceneConfig.target_extent`), every target counts at that bound instead of its own size, so a hidden target's true size never sets the partition. A scene without a declared bound, and the TAMPURA bridge (whose sizes are already class sizes), count every body at its own size.
+`partition_extent(objects, target_extent)` (also in `world/world_setup.py`) is the largest extent of any object's size: the plane, table, robot, tray and bodies without a size are left out, and an occluder counts at its own size. When the scene declares a class size bound (`SceneConfig.target_extent`), every target counts at that bound instead of its own size, so a hidden target's true size never sets the partition. A scene without a declared bound, and the TAMPURA bridge (whose sizes are already class sizes), count every body at its own size.
 
 A uniform cell finer than the largest object makes the `boxel_fits` precondition of `place` unsatisfiable, which is why the uniform baseline is clamped to `auto_cell`. The explicit `--min-boxel-size` opt-out lets the semantic baseline produce boxels below `auto_cell` for the anytime-compactness sweep. Every halving of the leaf size adds an octree level along every boundary, so very small values multiply the boundary cells that each re-boxelization produces; the evaluation matrix includes 1 cm and 1 mm leaf sizes (see [Evaluation Framework](Evaluation_Framework)). The resolution actually used is recorded as `effective_min_boxel_size` in the run configuration. Neither knob affects object and shadow boxels, which stay per object and per caster.
 
@@ -190,7 +190,7 @@ A uniform cell finer than the largest object makes the `boxel_fits` precondition
 
 ## Cell Merging
 
-**Module:** `cell_merger.py`, **class:** `CellMerger`
+**Module:** `world/cell_merger.py`, **class:** `CellMerger`
 
 The octree produces many small free-space cells. The cell merger combines adjacent, axis-aligned cells into larger convex regions to reduce the number of boxels the planner reasons over. (The uniform baseline skips merging; see below.)
 
@@ -217,12 +217,12 @@ The quality score is the ratio of the merged boxel's smallest half-extent to its
 
 ## Free Space Generation (Uniform Baseline)
 
-**Module:** `uniform_grid.py`, **class:** `UniformGridGenerator`
+**Module:** `world/uniform_grid.py`, **class:** `UniformGridGenerator`
 
 The uniform-grid generator is the **baseline** discretization, selected with `--baseline uniform`. Instead of an adaptive octree, it lays a static uniform 3D lattice of equal cubic cells over the same workspace volume.
 
 - The lattice is precomputed once in the constructor and reused by every `generate()` call.
-- The default `cell_size` is `0.05` m. `build_world` in `world_setup.py` sets it to `max(--uniform-cell-size, auto_cell)` through `set_uniform_cell_size()` (`auto_cell` is the partition extent + 1 cm, above), because a uniform cell finer than the largest object would make placement infeasible.
+- The default `cell_size` is `0.05` m. `build_world` in `world/world_setup.py` sets it to `max(--uniform-cell-size, auto_cell)` through `set_uniform_cell_size()` (`auto_cell` is the partition extent + 1 cm, above), because a uniform cell finer than the largest object would make placement infeasible.
 - `generate()` filters the lattice: a cell is kept as a `FREE_SPACE` boxel only if it overlaps no known boxel. The test is inclusive, as in the octree, so a cell that touches a face is rejected.
 - The uniform baseline **skips cell merging**: merging uniform cubes would defeat the strict static lattice that makes the comparison meaningful.
 
@@ -232,7 +232,7 @@ When `use_uniform_grid` is `True`, `BoxelTestEnv.generate_free_space()` dispatch
 
 ## Re-Boxelization
 
-**Module:** `reboxelize.py`, **function:** `reboxelize_free_space`
+**Module:** `world/reboxelize.py`, **function:** `reboxelize_free_space`
 
 After an object moves, a fragment changes or an object appears, the free-space partition is stale. `reboxelize_free_space()` refreshes it between replans:
 
@@ -250,13 +250,13 @@ Before each planner call, after the dirty check, the loop records the object, sh
 
 - **Set** by `update_after_place()` (a `place` action consumed a free boxel) and by these changes to the solids: an object boxel re-posed from an observation (`refresh_object_aabbs`, the wrist observe), a newly registered object, a fragment shrunk by a partial reveal, and any event of the world-integrity monitor.
 - **Checked** by `plan_or_stop` in `test_full_pipeline.py`, the stage that opens every replan: if `registry.dirty`, `reboxelize_free_space()` runs before its `planner.plan()` call.
-- **Cleared** by `mark_clean()` at the end of re-boxelization. The sense handler (`_sense_cleared` in `execution.py`) re-boxelizes directly after `clear_but_empty` and `contains_nontarget`, so the check in `plan_or_stop` then finds the flag clear and skips a second octree and merge pass.
+- **Cleared** by `mark_clean()` at the end of re-boxelization. The sense handler (`_sense_cleared` in `acting/execution.py`) re-boxelizes directly after `clear_but_empty` and `contains_nontarget`, so the check in `plan_or_stop` then finds the flag clear and skips a second octree and merge pass.
 
 ---
 
 ## Pose Belief on Object Boxels
 
-**Module:** `pose_belief.py` (pure numpy), **fields:** on `BoxelData`
+**Module:** `sensing/pose_belief.py` (pure numpy), **fields:** on `BoxelData`
 
 Three model tweaks read and write the pose belief. M8 gates the pick on a known pose and adds view-clear sensing and the wrist-camera observe action. M9 grasps the top-face rectangle that the yaw fit finds instead of the AABB. M10 marks a body touched in a failed pick as unknown. Each has a switch (see Switches below).
 
@@ -310,7 +310,7 @@ The yaw noises and `PLACE_POSE_TOL` are 95th percentiles measured against ground
 
 ## Observation Views
 
-**Module:** `observe_views.py`, **class:** `ObserveViews`
+**Module:** `sensing/observe_views.py`, **class:** `ObserveViews`
 
 With M8 on, the planner needs to know from which robot configuration the fixed camera sees a shadow region and from which one the wrist camera sees an object. `ObserveViews` computes these configurations at every planner init, once per `plan()` call, as **static init facts**. Each candidate is judged by the same render test the executor applies: the plan twin (a second, DIRECT-mode PyBullet client, `env.plan_client_id`) is posed with the candidate's joints, its bodies stand where the belief puts them, one TinyRenderer pass is taken, and `first_surface_interceptors` is evaluated on the sense grid of a region or on the 3 x 3 x 3 lattice of an object's box. Nothing reads the executing world. Static facts, not test streams, give the search the complete set up front, where a stream would let it try every sampled configuration at the cost of a search round each.
 
@@ -332,7 +332,7 @@ The current configuration and `q_home` are tested for every region still to be s
 
 ## Registry Construction
 
-The `BoxelRegistry` ([Core Data Structures](Core_Data_Structures)) is built directly, in two steps of `world_setup.py`. `first_observation` takes the camera observation (`env.get_camera_observation()`), whose object and shadow boxels `generate_boxels()` builds from the render-based detections. It carves free space around them, merges for the semantic baseline, and tags the free cells with `annotate_free_space_surface()`. `build_registry` instantiates `BoxelRegistry()`, calls `add_boxel()` for every boxel, records the pose belief of the initial registrations (a no-op while all four switches are off), casts the interior regions with `--interior-regions on`, and saves the registry as `boxel_data.json`, which is copied into the run directory. The file is the initial snapshot; the planner reads the live registry.
+The `BoxelRegistry` ([Core Data Structures](Core_Data_Structures)) is built directly, in two steps of `world/world_setup.py`. `first_observation` takes the camera observation (`env.get_camera_observation()`), whose object and shadow boxels `generate_boxels()` builds from the render-based detections. It carves free space around them, merges for the semantic baseline, and tags the free cells with `annotate_free_space_surface()`. `build_registry` instantiates `BoxelRegistry()`, calls `add_boxel()` for every boxel, records the pose belief of the initial registrations (a no-op while all four switches are off), casts the interior regions with `--interior-regions on`, and saves the registry as `boxel_data.json`, which is copied into the run directory. The file is the initial snapshot; the planner reads the live registry.
 
 The producers assign most IDs. An object boxel's ID is the object's name. The shadow fragments of the initial observation are `shadow_of_<object>`, with a suffix `__NN` when an occluder has several fragments. Free-space cells and fragments cast later get `free_NNN` and `shadow_NNN` from `add_boxel()`. Shadow-to-object links (`created_by_boxel_id`, `created_by_object`, `shadow_boxel_ids`) are set when the fragments are cast, and any object or shadow boxel whose bottom lies within 1 cm of the table is tagged `on_surface = "table"`. `add_boxel()` refuses a second OBJECT boxel for an `object_name` that another boxel already holds, and `remove_boxel()` writes a ledger row when a shadow fragment leaves.
 
@@ -342,7 +342,7 @@ The producers assign most IDs. An object boxel's ID is the object's name. The sh
 
 ## Inspecting the Map: The World Eye
 
-**Module:** `world_eye.py`, **tool:** `tools/eye.py`
+**Module:** `world/world_eye.py`, **tool:** `tools/eye.py`
 
 A run writes two files that let a reader rebuild the map at any moment without a GUI. `eye.log` holds one human-readable block per snapshot and `eye.jsonl` one JSON record. Snapshots are taken at the initial observation, after every plan, before every executed action, after every place and stack, at every sense observation and at the end of the run. Each one lists:
 
@@ -355,7 +355,7 @@ A run writes two files that let a reader rebuild the map at any moment without a
 
 The entries that need a render (the visible pixels, what hides an object, the ASCII picture) appear only in the snapshots that carry one: the initial observation, every sense observation and the final state, plus the placements and stacks under `--save-screenshots on`. The planner's init facts are recorded in the snapshot after each plan and in the final one.
 
-Nothing in `world_eye.py` feeds the registry, the belief or the planner. `tools/eye.py` selects a snapshot by index, plan, simulation step, wall time or tag, compares two snapshots (`--diff`) and audits the run (`--audit`).
+Nothing in `world/world_eye.py` feeds the registry, the belief or the planner. `tools/eye.py` selects a snapshot by index, plan, simulation step, wall time or tag, compares two snapshots (`--diff`) and audits the run (`--audit`).
 
 The camera and GUI images (`eye_<k>_camera.png`, and `eye_<k>_gui.png` under the GUI) are debugging aids. They are written only with `--save-screenshots on`, and `BOXEL_EYE_IMAGES=0` (set by the cluster job scripts) vetoes them. `tools/prune_screenshots.ps1` removes those older than seven days.
 

@@ -8,20 +8,20 @@ This page documents the data structures used throughout the Semantic Boxels syst
 
 | Category | Types | Modules |
 |----------|-------|---------|
-| Scene representation | `ObjectInfo`, `ObjectShape`, `ObjectSpec`, `SceneConfig`, `CameraObservation`, `ObjectDetection`, `SenseSlice` | `boxel_types.py`, `world_scenes.py`, `perception.py` |
-| Boxel | `BoxelType`, `BoxelData`, `BoxelRegistry`, `OctreeNode` | `boxel_data.py`, `boxel_types.py` |
-| Planning | `RobotConfig`, `Trajectory`, `Grasp` | `streams.py` |
-| Execution | `PickResult`, `ActionResult`, `LookResult`, `EpisodeState`, `EpisodeOptions`, `RobotModel` | `execution.py`, `look_action.py`, `episode_state.py`, `robot_utils.py` |
-| Belief | `BeliefState`, the pose belief carried on `BoxelData` | `belief.py`, `pose_belief.py` |
-| Run records | ledger rows, world-eye records, world counts, `EpisodeConfig` | `run_logger.py`, `world_eye.py`, `world_counts.py`, `tampura_bridge/policy.py` |
+| Scene representation | `ObjectInfo`, `ObjectShape`, `ObjectSpec`, `SceneConfig`, `CameraObservation`, `ObjectDetection`, `SenseSlice` | `world/boxel_types.py`, `world/world_scenes.py`, `sensing/perception.py` |
+| Boxel | `BoxelType`, `BoxelData`, `BoxelRegistry`, `OctreeNode` | `world/boxel_data.py`, `world/boxel_types.py` |
+| Planning | `RobotConfig`, `Trajectory`, `Grasp` | `planning/streams.py` |
+| Execution | `PickResult`, `ActionResult`, `LookResult`, `EpisodeState`, `EpisodeOptions`, `RobotModel` | `acting/execution.py`, `sensing/look_action.py`, `episode_state.py`, `acting/robot_utils.py` |
+| Belief | `BeliefState`, the pose belief carried on `BoxelData` | `sensing/belief.py`, `sensing/pose_belief.py` |
+| Run records | ledger rows, world-eye records, world counts, `EpisodeConfig` | `console/run_logger.py`, `world/world_eye.py`, `world/world_counts.py`, `tampura_bridge/policy.py` |
 
-> **Note on `BoxelData`.** `boxel_data.BoxelData` is the single boxel representation everywhere, including the stateless geometry producers (`ShadowCalculator`, `FreeSpaceGenerator`, `CellMerger`, `UniformGridGenerator`). Perception output is a `List[BoxelData]`, and `boxel_types.py` defines no boxel class.
+> **Note on `BoxelData`.** `boxel_data.BoxelData` is the single boxel representation everywhere, including the stateless geometry producers (`ShadowCalculator`, `FreeSpaceGenerator`, `CellMerger`, `UniformGridGenerator`). Perception output is a `List[BoxelData]`, and `world/boxel_types.py` defines no boxel class.
 
 ---
 
 ## Scene Representation Types
 
-### ObjectInfo (`boxel_types.py`)
+### ObjectInfo (`world/boxel_types.py`)
 
 `ObjectInfo` stores metadata about a single object in the PyBullet scene. It is a `@dataclass`, populated during scene setup into `BoxelTestEnv.objects` (keyed by `name`) and consumed by the boxel generation pipeline. The same table holds the `plane`, `table` and `robot` entries and, when the scene enables it, the `tray`.
 
@@ -35,13 +35,13 @@ This page documents the data structures used throughout the Semantic Boxels syst
 | `is_visible` | `bool` | Set at spawn: `True` for occluders, the tray and the `plane`, `table` and `robot` entries, `False` for targets. Rewritten only by `oracle_detect_objects()`, which the harness calls for its ground-truth checks. No planning or execution code reads it. |
 | `is_occluder` | `bool` | Whether the object was spawned from `SceneConfig.occluders`. Which objects actually cast shadows is recorded on the boxel (`BoxelData.is_occluder`). |
 | `is_tray` | `bool` | Whether this is the fixed-base tray support surface (not pickable). Default `False`. |
-| `cavity` | `Optional[np.ndarray]` | The cavity the object's class is declared to have, open towards the table: its inner footprint and height `[x, y, z]` in metres. Default `None` (a solid body, every object of the pipeline's own scenes). Read only by `interior_regions.py`: see [Look and Arm Camera](Look_and_Arm_Camera). |
+| `cavity` | `Optional[np.ndarray]` | The cavity the object's class is declared to have, open towards the table: its inner footprint and height `[x, y, z]` in metres. Default `None` (a solid body, every object of the pipeline's own scenes). Read only by `world/interior_regions.py`: see [Look and Arm Camera](Look_and_Arm_Camera). |
 
 In the TAMPURA bridge (`tampura_bridge/env_adapter.py`) the object table holds `PoselessObjectInfo` entries, a subclass of `ObjectInfo` that carries no pose: `orientation` is `None`, `position` may only be set to `None` and reading it is an oracle read that raises, and `size` of a task object is its class size from the task specification.
 
 ---
 
-### ObjectShape (`world_scenes.py`)
+### ObjectShape (`world/world_scenes.py`)
 
 An enum defining the supported collision shape types for scene objects.
 
@@ -53,7 +53,7 @@ An enum defining the supported collision shape types for scene objects.
 
 ---
 
-### ObjectSpec (`world_scenes.py`)
+### ObjectSpec (`world/world_scenes.py`)
 
 A `@dataclass` specifying the physical properties of a single scene object. Used by `SceneConfig` to parameterize object creation. `OBJECT_COLORS` holds seven RGBA colours (red, green, orange, blue, cyan, purple, yellow); the scene presets use them to give every manipulable object its appearance and a name of the form `<colour>_object`, with a numeric suffix when a colour repeats.
 
@@ -76,7 +76,7 @@ A `@dataclass` specifying the physical properties of a single scene object. Used
 
 ---
 
-### SceneConfig (`world_scenes.py`)
+### SceneConfig (`world/world_scenes.py`)
 
 A `@dataclass` defining a complete scene: which objects to create, where to place them, and randomization controls.
 
@@ -92,11 +92,11 @@ A `@dataclass` defining a complete scene: which objects to create, where to plac
 | `enable_tray` | `bool` | `False` | Spawn a fixed-base tray as a non-pickable support surface. `--goal find-and-tray-stack` sets it. |
 | `target_extent` | `Optional[float]` | `None` | Declared upper bound in metres on a target's largest full extent: what the agent may know of a target's size before it sees the target. The partition cell size (`world_setup.partition_extent`) counts every target at this size. `None` counts each target at its own size. |
 
-The factory functions `default_scene()`, `mixed_shapes_scene()`, `stack_scene()`, `scalability_scene()`, and `random_pairs_scene()` (all in `world_scenes.py`) produce `SceneConfig` instances: see [Scene Environment](Scene_Environment).
+The factory functions `default_scene()`, `mixed_shapes_scene()`, `stack_scene()`, `scalability_scene()`, and `random_pairs_scene()` (all in `world/world_scenes.py`) produce `SceneConfig` instances: see [Scene Environment](Scene_Environment).
 
 ---
 
-### CameraObservation (`boxel_types.py`)
+### CameraObservation (`world/boxel_types.py`)
 
 A `@dataclass` container for the results of a camera observation cycle. Returned by `BoxelTestEnv.get_camera_observation()`. Every field is derived from the rendered observation: an object that is not detected (a hidden object) appears nowhere in it, so ground-truth poses cannot reach planning through this structure.
 
@@ -112,7 +112,7 @@ A `@dataclass` container for the results of a camera observation cycle. Returned
 
 ---
 
-### ObjectDetection (`perception.py`)
+### ObjectDetection (`sensing/perception.py`)
 
 A `@dataclass` holding one detected object: the estimate that `perception.detect_objects_from_render()` derives from the segmentation pixels of one body. `BoxelTestEnv.detect_objects()` returns the detections as a `Dict[str, ObjectDetection]`, together with the render's RGB image, depth buffer and segmentation mask. The detections feed `CameraObservation`, the registry refresh after a sense, a place and the integrity check, the pick's pre-descent re-aim, and the pose belief.
 
@@ -136,7 +136,7 @@ The estimate starts as the AABB of the body's unprojected depth pixels and only 
 
 ---
 
-### SenseSlice (`perception.py`)
+### SenseSlice (`sensing/perception.py`)
 
 A `@dataclass` for one horizontal endpoint layer of the sense ray grid.
 
@@ -156,7 +156,7 @@ A `@dataclass` for one horizontal endpoint layer of the sense ray grid.
 
 ## Boxel Types
 
-### BoxelType (`boxel_data.py`)
+### BoxelType (`world/boxel_data.py`)
 
 An enum classifying boxels into their semantic role.
 
@@ -170,7 +170,7 @@ A boxel added to a registry with an empty ID gets `obj_NNN`, `shadow_NNN` or `fr
 
 ---
 
-### BoxelData (`boxel_data.py`)
+### BoxelData (`world/boxel_data.py`)
 
 The **single boxel representation** used throughout the system. A `@dataclass(kw_only=True)` carrying a unique ID, typed classification, AABB geometry, relational metadata, and the pose belief of the object it describes. Instances are stored in the `BoxelRegistry`.
 
@@ -220,7 +220,7 @@ The **single boxel representation** used throughout the system. A `@dataclass(kw
 
 ---
 
-### BoxelRegistry (`boxel_data.py`)
+### BoxelRegistry (`world/boxel_data.py`)
 
 The central container for all boxels in a scene. Provides typed lookup, ID generation, JSON serialization, and a dirty flag that signals when the free-space partition must be rebuilt.
 
@@ -247,7 +247,7 @@ Two names that appear in planner facts are not registry boxels. `home` (`streams
 
 ---
 
-### OctreeNode (`boxel_types.py`)
+### OctreeNode (`world/boxel_types.py`)
 
 A node in the octree used for free-space subdivision. A plain class (not a dataclass).
 
@@ -265,7 +265,7 @@ A node in the octree used for free-space subdivision. A plain class (not a datac
 
 ## Planning Types
 
-### RobotConfig (`streams.py`)
+### RobotConfig (`planning/streams.py`)
 
 A `@dataclass` representing a robot arm configuration produced by IK solving during planning.
 
@@ -284,7 +284,7 @@ Names by origin: `q_home` (the home configuration, `REST_POSES`), `q_kin_<object
 
 ---
 
-### Trajectory (`streams.py`)
+### Trajectory (`planning/streams.py`)
 
 A `@dataclass` representing a collision-free path through joint space, produced by the motion planner.
 
@@ -297,7 +297,7 @@ Hashable and compared by `name`. During execution, `waypoints[1:]` are iterated 
 
 ---
 
-### Grasp (`streams.py`)
+### Grasp (`planning/streams.py`)
 
 A `@dataclass` representing a grasp pose relative to the boxel being grasped.
 
@@ -320,7 +320,7 @@ See [Robot Control and Streams](Robot_Control_and_Streams).
 
 ## Execution Types
 
-### PickResult (`execution.py`)
+### PickResult (`acting/execution.py`)
 
 A `namedtuple` returned by `execute_pick`.
 
@@ -332,7 +332,7 @@ A `namedtuple` returned by `execute_pick`.
 
 ---
 
-### ActionResult (`execution.py`)
+### ActionResult (`acting/execution.py`)
 
 A frozen `@dataclass`: the outcome of an action handler. `handle_sense_action` returns it.
 
@@ -343,7 +343,7 @@ A frozen `@dataclass`: the outcome of an action handler. `handle_sense_action` r
 
 ---
 
-### LookResult (`look_action.py`)
+### LookResult (`sensing/look_action.py`)
 
 A `@dataclass` returned by `handle_look_action`, the handler of the look action that replaces sense and observe with `--look` on (see [Look and Arm Camera](Look_and_Arm_Camera)). `continue_` and `reason` mean what they mean in `ActionResult`.
 
@@ -382,7 +382,7 @@ A `@dataclass` returned by `handle_look_action`, the handler of the look action 
 
 ---
 
-### RobotModel (`robot_utils.py`)
+### RobotModel (`acting/robot_utils.py`)
 
 A frozen `@dataclass` holding the joint and link indices of the Panda a process drives. The environment resolves it by joint and link name from the loaded URDF (`resolve_robot_model`) and installs it with `use_robot_model()`; every index consumer calls `robot_model()` at call time. `PANDA_PYBULLET_DATA`, what pybullet_data's Panda resolves to, is the default. TAMPURA's Panda carries extra links, so the same names resolve to other indices.
 
@@ -399,7 +399,7 @@ A frozen `@dataclass` holding the joint and link indices of the Panda a process 
 
 ## Belief Type
 
-### BeliefState (`belief.py`)
+### BeliefState (`sensing/belief.py`)
 
 A pure-Python class (no PyBullet or planner dependencies) tracking the robot's knowledge about where the target might be hidden. Constructed as `BeliefState(shadows, target)` and carried across replanning cycles. Each addition, status change and removal of a shadow writes a `belief` row to the run ledger (a no-op when no ledger is open).
 
@@ -436,7 +436,7 @@ The belief state is the bridge between execution and replanning. The replan step
 
 ---
 
-### Pose Belief (`pose_belief.py`)
+### Pose Belief (`sensing/pose_belief.py`)
 
 The pose belief says how well the position of an OBJECT boxel is known, in the six pose-belief attributes of `BoxelData`. With M8 on, the planner commits to a pick only when `pose_radius` is within the commit margin (the init fact `obj_pose_known`); otherwise it must observe first. Both sides come from the belief, never from the simulator.
 
@@ -543,9 +543,9 @@ A snapshot that asks for images writes `eye_<k>_camera.png` (the robot's camera)
 
 ---
 
-### World Counts (`world_counts.py`)
+### World Counts (`world/world_counts.py`)
 
-Every episode record carries how often a held object left the gripper outside a place (a drop) and how many bodies the arm or its load knocked (a collision), so that a success can be told from a clean success. `world_counts.py` builds and reads the fields and imports no simulator. The counts are the simulator's ground truth, read by the counts mode of `telemetry.py`; nothing in the pipeline decides on them. `--world-counts` (`auto`, `on`, `off`; default `auto`) arms them: `auto` is on in every headless run, also under `--no-telemetry` (the counts mode writes no frames, heartbeats or stream files), and off under the GUI.
+Every episode record carries how often a held object left the gripper outside a place (a drop) and how many bodies the arm or its load knocked (a collision), so that a success can be told from a clean success. `world/world_counts.py` builds and reads the fields and imports no simulator. The counts are the simulator's ground truth, read by the counts mode of `console/telemetry.py`; nothing in the pipeline decides on them. `--world-counts` (`auto`, `on`, `off`; default `auto`) arms them: `auto` is on in every headless run, also under `--no-telemetry` (the counts mode writes no frames, heartbeats or stream files), and off under the GUI.
 
 | Field | Type | Explanation |
 |-------|------|-------------|

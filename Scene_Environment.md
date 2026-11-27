@@ -4,20 +4,20 @@
 
 ## Overview
 
-The scene environment module (`boxel_env.py`) builds and runs the PyBullet simulation that the rest of the system works in. It creates the physical world (ground plane, table, Franka Panda, occluders, targets and an optional tray), holds the scene camera (fixed by default, the arm camera under `--eye arm`), and provides the perception interface that turns the camera's render into boxels. The `BoxelTestEnv` class is the central facade through which the [Execution Pipeline](Execution_Pipeline) interacts with the physics simulation. The same class can adopt a physics world that another program has already built, which is how the TAMPURA bridge runs the pipeline inside TAMPURA's find_dice task.
+The scene environment module (`world/boxel_env.py`) builds and runs the PyBullet simulation that the rest of the system works in. It creates the physical world (ground plane, table, Franka Panda, occluders, targets and an optional tray), holds the scene camera (fixed by default, the arm camera under `--eye arm`), and provides the perception interface that turns the camera's render into boxels. The `BoxelTestEnv` class is the central facade through which the [Execution Pipeline](Execution_Pipeline) interacts with the physics simulation. The same class can adopt a physics world that another program has already built, which is how the TAMPURA bridge runs the pipeline inside TAMPURA's find_dice task.
 
 | File | Role |
 |------|------|
-| `boxel_env.py` | `BoxelTestEnv`: the two physics clients, scene construction, the camera and the perception interface. |
-| `world_scenes.py` | `ObjectShape`, `ObjectSpec`, `SceneConfig`, `OBJECT_COLORS` and the five scene presets. |
-| `world_placement.py` | `WorldPlacement`, the class `BoxelTestEnv` derives from: random, reach-checked and hidden-target placement. |
-| `world_setup.py` | The world stages of an episode: `partition_extent`, `build_world`, `first_observation`, `build_registry`. |
+| `world/boxel_env.py` | `BoxelTestEnv`: the two physics clients, scene construction, the camera and the perception interface. |
+| `world/world_scenes.py` | `ObjectShape`, `ObjectSpec`, `SceneConfig`, `OBJECT_COLORS` and the five scene presets. |
+| `world/world_placement.py` | `WorldPlacement`, the class `BoxelTestEnv` derives from: random, reach-checked and hidden-target placement. |
+| `world/world_setup.py` | The world stages of an episode: `partition_extent`, `build_world`, `first_observation`, `build_registry`. |
 | `pipeline_args.py` | `parse_pipeline_args`, the pipeline's command line, and the rules applied after parsing. |
-| `perception.py` | Object detection from the rendered camera image; the sense-grid geometry that sensing and the blocker census share. |
-| `visualization.py` | `BoxelVisualizer`, the GUI debug overlay, and its concealment during observations. |
-| `world_eye.py` | Text snapshots of the world, the belief and the camera view; the optional camera PNGs. |
-| `observe_views.py`, `robot_utils.py` | The wrist camera and the observation configurations of the M8 model tweak (pose-gated pick, view-clear sense configurations and the wrist-camera `observe` action; `--m8`, on by default), and the camera poses of the look action. |
-| `arm_eye.py` | The `--eye arm` mode: the arm camera as the scene camera (see Camera Model and [Look and Arm Camera](Look_and_Arm_Camera)). |
+| `sensing/perception.py` | Object detection from the rendered camera image; the sense-grid geometry that sensing and the blocker census share. |
+| `console/visualization.py` | `BoxelVisualizer`, the GUI debug overlay, and its concealment during observations. |
+| `world/world_eye.py` | Text snapshots of the world, the belief and the camera view; the optional camera PNGs. |
+| `sensing/observe_views.py`, `acting/robot_utils.py` | The wrist camera and the observation configurations of the M8 model tweak (pose-gated pick, view-clear sense configurations and the wrist-camera `observe` action; `--m8`, on by default), and the camera poses of the look action. |
+| `sensing/arm_eye.py` | The `--eye arm` mode: the arm camera as the scene camera (see Camera Model and [Look and Arm Camera](Look_and_Arm_Camera)). |
 | `tampura_bridge/env_adapter.py`, `tampura_bridge/task_spec.py` | `TampuraWorldEnv`, the adopted find_dice world, and the task inputs the bridge declares for it. |
 | `tampura_bridge/camera_overlay.py`, `tools/camera_view.ps1` | The camera window of `run tampura -Draw cameras` (see Camera Images and the World Eye). |
 | `tools/calibrate_debug_camera.py` | Recomputes the GUI debug-camera constants. |
@@ -94,8 +94,8 @@ Three attributes carry the adopted scene's task inputs and are `None` in our own
 | Attribute | Meaning when set |
 |-----------|------------------|
 | `shadow_raycast_client` | The client every shadow cast hits. Before each cast the plan twin is posed from the OBJECT boxels known at that moment (boxel-less bodies parked), so no ray reaches the executing world. `None` casts against the default client. |
-| `pick_contact_floor` | The lowest pinch contact above the table, in meters. `None` keeps the 35 mm finger-tip depth of `execution.py`. |
-| `reach_envelope` | The arm's reach as (flat limit, sphere center world z, sphere radius). `None` keeps `streams.py`'s `REACH_LIMIT_M`, `REACH_SPHERE_CENTER_Z_WORLD` and `REACH_SPHERE_R_M` (0.80 m, 0.066 m, 0.815 m). |
+| `pick_contact_floor` | The lowest pinch contact above the table, in meters. `None` keeps the 35 mm finger-tip depth of `acting/execution.py`. |
+| `reach_envelope` | The arm's reach as (flat limit, sphere center world z, sphere radius). `None` keeps `planning/streams.py`'s `REACH_LIMIT_M`, `REACH_SPHERE_CENTER_Z_WORLD` and `REACH_SPHERE_R_M` (0.80 m, 0.066 m, 0.815 m). |
 
 The bridge's subclass is `TampuraWorldEnv`, described under TAMPURA find_dice Scenes. `tampura_bridge/tests/test_b3_parameterisation.py` has a test subclass that adopts a world built from one of our own scenes.
 
@@ -134,7 +134,7 @@ The bridge's subclass is `TampuraWorldEnv`, described under TAMPURA find_dice Sc
 | `annotate_free_space_surface(free_boxels)` | Tags free boxels that rest on the table with `on_surface="table"`: the bottom lies within 0.01 m of the table top and the XY center lies inside the safe window. |
 | `sync_to_plan_client(held_body_id=None, registry=None)` | Poses the plan client before replanning (see Dual PyBullet Clients). |
 | `plan_body_id(gui_id)` | Translates an executing-client body ID to the plan-client ID. |
-| `refresh_debug_camera_views()` | GUI only: one hardware-OpenGL render of the scene camera so the window's three camera panes (RGB, depth, segmentation mask) update; they show the fixed camera, or the arm camera under `--eye arm`. The boxel overlay's bodies are put out of view for the render, as for every observation, so the panes show only what the robot's camera sees. It is called once when the env opens its own window (so the panes do not start empty), after each planner call, after each executed action, and by `world_eye.py` after its window screenshot. |
+| `refresh_debug_camera_views()` | GUI only: one hardware-OpenGL render of the scene camera so the window's three camera panes (RGB, depth, segmentation mask) update; they show the fixed camera, or the arm camera under `--eye arm`. The boxel overlay's bodies are put out of view for the render, as for every observation, so the panes show only what the robot's camera sees. It is called once when the env opens its own window (so the panes do not start empty), after each planner call, after each executed action, and by `world/world_eye.py` after its window screenshot. |
 | `step_simulation(num_steps=1)` | Steps the executing client (and ticks the world telemetry recorder). |
 | `reset(scene_config=None)` | Tears down and rebuilds the scene on both clients. An adopting subclass can refuse it. |
 | `close()` | Disconnects the plan client and, unless the world was adopted, the executing client. |
@@ -191,13 +191,13 @@ Objects are placed with their base on the table surface; the Z coordinate is `ta
 3. **Load the Franka Panda**: `franka_panda/panda.urdf` at `[-0.4, 0, 0]` with a fixed base. The robot model (arm joints, finger joints, end-effector link, gripper links) is resolved by joint and link name and installed with `robot_utils.use_robot_model()`; for this URDF it must equal `PANDA_PYBULLET_DATA` (arm joints 0 to 6, finger joints 9 and 10, end effector link 11). Both finger links get lateral friction 1.2 in the executing client: the grasp is held by pad friction alone, and against an object friction of 1.0 Bullet's multiplicative combination gives a coefficient of 1.2 at the contact. Both finger joints are reset to 0.04 m (open) in the executing and the plan client, because the URDF's prismatic fingers load closed.
 4. **Optional tray**: if `scene_config.enable_tray`, a fixed-base tray (`tray/traybox.urdf`, scale 0.4, about 0.24 x 0.24 m with 3 cm walls) is spawned at `(-0.130, 0.380)`, registered as `"tray"` with `is_tray=True` and no occluder role. It is the support of the find-and-tray-stack goal, which enables it automatically. Random placement reserves its footprint.
 5. **Create occluders, then targets**: each body is created in both clients with `p.createCollisionShape()` and `p.createMultiBody()`, supporting BOX, CYLINDER and SPHERE shapes.
-6. **Settle physics**: 10 `p.stepSimulation()` steps, then `update_object_positions()`. `build_world()` (`world_setup.py`) runs 50 further steps (about 0.2 s at 240 Hz) before the first observation.
+6. **Settle physics**: 10 `p.stepSimulation()` steps, then `update_object_positions()`. `build_world()` (`world/world_setup.py`) runs 50 further steps (about 0.2 s at 240 Hz) before the first observation.
 
 ---
 
 ## Scene Presets
 
-Five preset scene factory functions are available (defined in `world_scenes.py`, with `SceneConfig` and `ObjectSpec`; `boxel_env.py` re-exports them), selected with the `--scene` CLI flag (`default`, `mixed`, `scalability`, `stack`, `random-pairs`). Every preset object is narrower than the Panda's 0.08 m finger opening.
+Five preset scene factory functions are available (defined in `world/world_scenes.py`, with `SceneConfig` and `ObjectSpec`; `world/boxel_env.py` re-exports them), selected with the `--scene` CLI flag (`default`, `mixed`, `scalability`, `stack`, `random-pairs`). Every preset object is narrower than the Panda's 0.08 m finger opening.
 
 ### `default_scene()`
 
@@ -239,11 +239,11 @@ Wraps `scalability_scene`. The hidden-target count is drawn uniformly from `[1, 
 
 ### Declared Target Size
 
-`SceneConfig.target_extent` is the upper bound (m) on a target's largest full extent, the size the agent may know of a target before it sees it. `build_world()` counts every target at this bound, and every occluder at its own size, when it sets `auto_cell` (the uniform cell and, without `--min-boxel-size`, the semantic leaf floor: the largest extent plus 0.01 m, through `partition_extent()` in `world_setup.py`). The presets declare `default_scene` 0.04, `mixed_shapes_scene` 0.06 and `scalability_scene` 0.040 (twice the largest target half-extent of 0.020; `random_pairs_scene` inherits it). A scene without occluders (`stack_scene`, or `scalability_scene` with `n_occluders=0`) declares none, since every target is in view, and each target counts its own size. The bridge's env passes no scene config and keeps its `task_spec` class sizes (`tests/test_partition_extent.py`).
+`SceneConfig.target_extent` is the upper bound (m) on a target's largest full extent, the size the agent may know of a target before it sees it. `build_world()` counts every target at this bound, and every occluder at its own size, when it sets `auto_cell` (the uniform cell and, without `--min-boxel-size`, the semantic leaf floor: the largest extent plus 0.01 m, through `partition_extent()` in `world/world_setup.py`). The presets declare `default_scene` 0.04, `mixed_shapes_scene` 0.06 and `scalability_scene` 0.040 (twice the largest target half-extent of 0.020; `random_pairs_scene` inherits it). A scene without occluders (`stack_scene`, or `scalability_scene` with `n_occluders=0`) declares none, since every target is in view, and each target counts its own size. The bridge's env passes no scene config and keeps its `task_spec` class sizes (`tests/test_partition_extent.py`).
 
 ### Random Placement
 
-Scenes without fixed positions (`scalability`, `random-pairs`, `stack`) draw them, through the `WorldPlacement` methods (`world_placement.py`) that `_create_occluders()` and `_create_targets()` call, with `numpy.random.RandomState(seed)` for the occluders and `seed + 1000` for the targets:
+Scenes without fixed positions (`scalability`, `random-pairs`, `stack`) draw them, through the `WorldPlacement` methods (`world/world_placement.py`) that `_create_occluders()` and `_create_targets()` call, with `numpy.random.RandomState(seed)` for the occluders and `seed + 1000` for the targets:
 
 - **Window:** with `constrain_to_reach=True` (all three presets) positions lie in the safe window inset by 0.10 m, X in [0.0, 0.60] and Y in [-0.30, 0.30], and within 0.65 m of the robot base. The reach disk ends the usable region at X = 0.25 on the center line. Without the constraint the window is `_TABLE_PLACE_*` inset by 0.10 m; only a hand-built `SceneConfig` does that.
 - **Spacing:** at least 0.15 m center to center between spawned objects and from reserved positions (the occluders, the tray, the hidden targets already placed). The 0.10 m edge inset is independent of the spacing.
@@ -299,7 +299,7 @@ The `tampura_bridge/` package runs the pipeline inside TAMPURA's find_dice task.
 
 ### The Scenes
 
-A find_dice scene has one die and one or more upside-down YCB cups (`a_cups_ud` to `e_cups_ud`) on a table whose top is at z = 0. Their generator samples the cup centres at x in [0.3, 0.7] and y in [-0.4, 0.4] and puts the die at a cup's pose (`PAPER_AUDIT.txt`, BF#64, citing `env_generator.py`); the repository's code reads no such extents, only the shortened table of `get_shortened_table_dims` (see What the Adapter Declares). The die sits under one of the cups in every layout. TAMPURA ships exactly three scene files. After the global seed is set it picks one with `random.choice` over the listing of its `problems/` directory, so the scene depends on the seed and on the order in which the file system lists that directory.
+A find_dice scene has one die and one or more upside-down YCB cups (`a_cups_ud` to `e_cups_ud`) on a table whose top is at z = 0. Their generator samples the cup centres at x in [0.3, 0.7] and y in [-0.4, 0.4] and puts the die at a cup's pose (`docs/PAPER_AUDIT.txt`, BF#64, citing `env_generator.py`); the repository's code reads no such extents, only the shortened table of `get_shortened_table_dims` (see What the Adapter Declares). The die sits under one of the cups in every layout. TAMPURA ships exactly three scene files. After the global seed is set it picks one with `random.choice` over the listing of its `problems/` directory, so the scene depends on the seed and on the order in which the file system lists that directory.
 
 | Scene file id | Contents | Die | Campaign seeds that load it |
 |---------------|----------|-----|-----------------------------|
@@ -335,7 +335,7 @@ Their loader picks a random file of `tampura_environments/find_dice/problems` un
 
 The adapter's object table carries no pose, orientation or box of any body. Reading `ObjectInfo.position` raises, `oracle_detect_objects()` raises, `update_object_positions()` is a counted no-op and `reset()` raises, so nothing in the pipeline can read the adopted world's ground truth through the env. Their world has no ground plane, so the names `plane` and `table` both map to their table. The die's boxel exists only if perception registers it: `main()` runs with `oracle_phases=False` and the die as the named target.
 
-TAMPURA's world never sets gravity and never steps physics, so before any step the bridge sets, on the adopted client, the same gravity (-9.81 m/s^2), time step (1/240 s), pad friction (1.2), object friction (1.0) and finger opening (0.04 m) as our scenes, plus each task body's class mass (die 5.2 g, cups 13 to 21 g) and inertia, and with the slip fixes that are on (`d9_setup`) the 200 solver iterations and the finger gear constraint. The bridge's plan, gates and measurements are in `PAPER_AUDIT.txt` and `archive/tampura_bridge_plan_2026-10-25/`.
+TAMPURA's world never sets gravity and never steps physics, so before any step the bridge sets, on the adopted client, the same gravity (-9.81 m/s^2), time step (1/240 s), pad friction (1.2), object friction (1.0) and finger opening (0.04 m) as our scenes, plus each task body's class mass (die 5.2 g, cups 13 to 21 g) and inertia, and with the slip fixes that are on (`d9_setup`) the 200 solver iterations and the finger gear constraint. The bridge's plan, gates and measurements are in `docs/PAPER_AUDIT.txt` and `archive/tampura_bridge_plan_2026-10-25/`.
 
 ---
 
@@ -373,7 +373,7 @@ The camera parameters drive:
 - `oracle_detect_objects()`, whose 8 corner rays start at the camera position;
 - sensing: `execution.sense_shadow_from_render()` and the blocker census `execution.compute_shadow_blockers()` classify the shared sense grid against a render of this camera, and the render's matrices define the viewpoint.
 
-Shadows, sensing and detection are computed from the scene camera and the wrist camera only. The GUI's own view is for the user: the debug camera is read only by `world_eye.py`, to save `eye_<k>_gui.png` (after which the scene camera is rendered again, so the camera panes end on the robot's image), and the hardware-OpenGL renders that keep the camera panes fresh draw the scene camera's view and are ignored by detection. Nothing rendered for the GUI reaches perception, the shadows or the planner.
+Shadows, sensing and detection are computed from the scene camera and the wrist camera only. The GUI's own view is for the user: the debug camera is read only by `world/world_eye.py`, to save `eye_<k>_gui.png` (after which the scene camera is rendered again, so the camera panes end on the robot's image), and the hardware-OpenGL renders that keep the camera panes fresh draw the scene camera's view and are ignored by detection. Nothing rendered for the GUI reaches perception, the shadows or the planner.
 
 The arm can hide parts of the scene from the fixed camera. M8 therefore judges a candidate sense configuration by rendering the plan twin from the eye: the configuration can serve a region only if the robot hides at most 5 % of every sense slice of it. With M8 on and `--sense-over-region on` (the default), a region is sensed from the target's pick configuration over it when the arm there keeps out of the view, and the pick follows from there.
 
@@ -385,11 +385,11 @@ The GUI's separate ExampleBrowser camera is a yaw/pitch/distance camera. Its con
 
 With M8 on (`--m8`, on by default) the hand carries a second camera (with `--eye fixed`; with `--eye arm` this camera is the eye, see Arm Camera). `robot_utils.WRIST_CAMERA_XYZ` and `WRIST_CAMERA_RPY` declare its mount on `panda_hand`, the pose of the `camera_frame` link in TAMPURA's Panda; our Panda has no such link, so both robots use this one declared mount. Its image is 640 x 480 with a vertical field of view of 49.13 degrees, near 0.02 m and far 5.0 m. Its pose at run time is the hand's forward kinematics times the mount.
 
-The `observe` action uses it, and the plan twin renders it to decide which look configurations exist. The look configurations (`observe_views.py`) place the camera straight down over an object whose pose is uncertain, 0.20 or 0.30 m above its top, at wrist yaws of 0 and 90 degrees. A configuration is offered when inverse kinematics succeeds, the arm is collision-free, the whole believed box lies in the wrist image with 8 pixels to spare, and no point of a 3 x 3 x 3 lattice of the box is hidden by another body or by the robot; the plan twin is rendered to decide this. `execution.handle_observe_action()` takes one wrist render at the reached configuration, runs the same overlay concealment and `detect_objects_from_render()` with the square-footprint prior switched off (a straight-down view sees the whole footprint), and re-poses every registered object the render shows completely. It registers no new object and touches no shadow or free boxel.
+The `observe` action uses it, and the plan twin renders it to decide which look configurations exist. The look configurations (`sensing/observe_views.py`) place the camera straight down over an object whose pose is uncertain, 0.20 or 0.30 m above its top, at wrist yaws of 0 and 90 degrees. A configuration is offered when inverse kinematics succeeds, the arm is collision-free, the whole believed box lies in the wrist image with 8 pixels to spare, and no point of a 3 x 3 x 3 lattice of the box is hidden by another body or by the robot; the plan twin is rendered to decide this. `execution.handle_observe_action()` takes one wrist render at the reached configuration, runs the same overlay concealment and `detect_objects_from_render()` with the square-footprint prior switched off (a straight-down view sees the whole footprint), and re-poses every registered object the render shows completely. It registers no new object and touches no shadow or free boxel.
 
 ### Arm Camera (`--eye arm`)
 
-`arm_eye.py` makes the wrist camera the scene camera. There is no fixed camera in this mode: the first image, the regions and every check come from the arm camera, and nothing from the fixed camera reaches the planner.
+`sensing/arm_eye.py` makes the wrist camera the scene camera. There is no fixed camera in this mode: the first image, the regions and every check come from the arm camera, and nothing from the fixed camera reaches the planner.
 
 | | `--eye fixed` | `--eye arm` |
 |---|---------------|-------------|
@@ -397,7 +397,7 @@ The `observe` action uses it, and the plan twin renders it to decide which look 
 | Intrinsics | 640 x 480, vertical field of view 60 degrees, near 0.01 m, far 5.0 m. | 640 x 480, vertical field of view 49.13 degrees (focal length 525 px, principal point at the image center), near 0.02 m, far 5.0 m (`WRIST_CAMERA_*`). |
 | Projection | `computeProjectionMatrixFOV` at aspect 640/480. | The same call with the arm camera's values. |
 
-Set-up runs in three places. Before the world is touched, `modes_from_args()` in `test_full_pipeline.py` checks that `--eye arm` has a look and chooses the start configuration. `build_world()` in `world_setup.py` then places the arm, settles the physics and makes the arm camera the env's camera; `first_observation()` takes the first image and adds the regions it does not show:
+Set-up runs in three places. Before the world is touched, `modes_from_args()` in `test_full_pipeline.py` checks that `--eye arm` has a look and chooses the start configuration. `build_world()` in `world/world_setup.py` then places the arm, settles the physics and makes the arm camera the env's camera; `first_observation()` takes the first image and adds the regions it does not show:
 
 1. **Start configuration.** The arm is placed at the start configuration before the physics settle, in the executing client and in the plan twin, and is held there (motor force 240). The configuration is `--eye-start-joints`, else the caller's home joints (find_dice passes TAMPURA's `DEFAULT_ARM_POS`), else `arm_eye.TAMPURA_HOME_JOINTS` (TAMPURA's home joints, also on our tabletop); `--eye-start-joints` that differ from the caller's home joints are refused. It is `q_home`, the place the arm starts from and returns to. A start configuration that touches a task body is refused. An adopted world is not moved: its arm already stands at home.
 2. **First image.** After the settle the env's camera attributes take the arm camera at the start configuration (`use_start_view`), so the first `get_camera_observation()` is an arm-camera image. On find_dice the start configuration is TAMPURA's `DEFAULT_ARM_POS`, the arm position that defines the fixed eye (`task_spec.EYE_*`), so the first image is taken from that arm position.
@@ -422,7 +422,7 @@ A `run tampura` GUI run shows the same three panes in TAMPURA's window. Their wi
 
 ### Camera Images and the World Eye
 
-`world_eye.py` records the camera's view for debugging. At the initial observation, every replan, before every executed action, at every sense and at the final state it writes one snapshot into the run directory:
+`world/world_eye.py` records the camera's view for debugging. At the initial observation, every replan, before every executed action, at every sense and at the final state it writes one snapshot into the run directory:
 
 - `eye.log` (readable) and `eye.jsonl` (for tooling): each object's true pose next to the believed one, the error in millimeters, the body that hides it from the camera, the shadow fragments, the belief, the planner's init facts, and an ASCII picture of the camera's segmentation mask. `tools/eye.py` lists the snapshots and re-renders one by index, plan, simulation step, wall time or tag.
 - `eye_<k>_camera.png` (what the robot's camera sees) and, under the GUI, `eye_<k>_gui.png` (what the user sees). These are written only with `--save-screenshots on`, and a run with `BOXEL_EYE_IMAGES=0` in its environment (the cluster job scripts set it) never writes them. When images are off, no render is made only for an image, and `eye.jsonl` records `"images": []`.
@@ -444,11 +444,11 @@ Detection is sim-grade real perception (`perception.detect_objects_from_render()
    - **Support:** the bottom of a resting object is never observed (the support cuts it, or a body in front hides the lower image rows), and nothing in this world floats. A bottom within 2 cm of the table (`DETECTION_SUPPORT_SNAP`) is extended down to it. A higher bottom is lowered onto the highest support under the footprint: another detection that overlaps at least a quarter of the footprint (`SUPPORT_FOOTPRINT_MIN_FRACTION`) and whose top is at most 2 cm above the bottom, so a stacked cube keeps its support; otherwise the table. A cloud whose top is more than 2 cm below the table top (a body that fell off) is left as observed.
 4. **Yaw fit:** the cloud points within 3 mm of the highest point form the top face. With at least 30 of them, the minimum-area rectangle of their convex hull gives the object's yaw, the rectangle's center and its extents (along the yaw, across it, and the box height). A near-square rectangle (sides within 5 mm) has its yaw taken modulo a quarter turn, any other modulo a half turn. Fewer top-face points leave `yaw_valid` false. The fit feeds the object-fitted grasps of M9 (`--m9`).
 
-Each `ObjectDetection` also carries `pixel_steps` (the world displacement of one column step and one row step at the cloud's central pixel) and `raw_xy_ext` (the horizontal extents before completion). When any model-tweak switch is on (`--m8`, `--m9`, `--m10`, `--pick-aperture-from-pose`), `pose_belief.py` turns these into a per-boxel `pose_radius`, the XY uncertainty of the center. With M8 on, the planner commits to a pick only when the radius is within the margin the believed extents allow (`obj_pose_known`); otherwise it observes first.
+Each `ObjectDetection` also carries `pixel_steps` (the world displacement of one column step and one row step at the cloud's central pixel) and `raw_xy_ext` (the horizontal extents before completion). When any model-tweak switch is on (`--m8`, `--m9`, `--m10`, `--pick-aperture-from-pose`), `sensing/pose_belief.py` turns these into a per-boxel `pose_radius`, the XY uncertainty of the center. With M8 on, the planner commits to a pick only when the radius is within the margin the believed extents allow (`obj_pose_known`); otherwise it observes first.
 
 An object below the pixel threshold is simply **not detected**, which is honest partial observability. Undetected objects appear nowhere in the observation, so their ground-truth poses cannot reach planning through it.
 
-`perception.py` also holds the grid of endpoints that the sense action and the blocker census share (`sense_ray_slices()`: one dense low slice with 12 mm spacing and two coarse 7 x 7 slices). Both classify it against a render of the fixed camera with `first_surface_interceptors()`, which compares the rendered first surface at each endpoint's pixel with the endpoint's depth, so they agree about what the camera sees.
+`sensing/perception.py` also holds the grid of endpoints that the sense action and the blocker census share (`sense_ray_slices()`: one dense low slice with 12 mm spacing and two coarse 7 x 7 slices). Both classify it against a render of the fixed camera with `first_surface_interceptors()`, which compares the rendered first surface at each endpoint's pixel with the endpoint's depth, so they agree about what the camera sees.
 
 ### Oracle (Harness Ground Truth)
 
@@ -479,7 +479,7 @@ The result is a `List[BoxelData]` (object and shadow boxels) consumed by free-sp
 
 ## BoxelVisualizer
 
-`visualization.py` provides `BoxelVisualizer` for debug drawing in the PyBullet GUI. It is **enabled by default** when running with the GUI (`draw_boxel_overlays=True`), and can be disabled with `--no-boxel-viz`.
+`console/visualization.py` provides `BoxelVisualizer` for debug drawing in the PyBullet GUI. It is **enabled by default** when running with the GUI (`draw_boxel_overlays=True`), and can be disabled with `--no-boxel-viz`.
 
 | Method | Behavior |
 |--------|----------|
@@ -500,7 +500,7 @@ The result is a `List[BoxelData]` (object and shadow boxels) consumed by free-sp
 
 ## Camera Calibration Tool
 
-`tools/calibrate_debug_camera.py` is a one-shot utility that recomputes the GUI debug-camera constants (`_DEFAULT_DEBUG_VIS_*` in `boxel_env.py`). The ExampleBrowser GUI uses a yaw/pitch/distance camera, while the semantic camera uses an eye/target/up matrix. The tool grid-searches yaw and pitch to best match the two parameterizations and prints the distance, yaw, pitch and target to copy into `boxel_env.py`. It does not read the env's camera: `EYE` and `TARGET` are constants at the top of the script, edited by hand, and the tool prints the values for the pose they hold. As committed they are `[0.5, -0.8, 0.7]` and `[0.5, 0.0, 0.5]`, while the env's default camera is at X = 0.1, so set them to the env's camera before copying values. The tool must be re-run whenever the semantic camera pose changes.
+`tools/calibrate_debug_camera.py` is a one-shot utility that recomputes the GUI debug-camera constants (`_DEFAULT_DEBUG_VIS_*` in `world/boxel_env.py`). The ExampleBrowser GUI uses a yaw/pitch/distance camera, while the semantic camera uses an eye/target/up matrix. The tool grid-searches yaw and pitch to best match the two parameterizations and prints the distance, yaw, pitch and target to copy into `world/boxel_env.py`. It does not read the env's camera: `EYE` and `TARGET` are constants at the top of the script, edited by hand, and the tool prints the values for the pose they hold. As committed they are `[0.5, -0.8, 0.7]` and `[0.5, 0.0, 0.5]`, while the env's default camera is at X = 0.1, so set them to the env's camera before copying values. The tool must be re-run whenever the semantic camera pose changes.
 
 ---
 
