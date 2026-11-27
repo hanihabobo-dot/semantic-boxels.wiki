@@ -295,7 +295,7 @@ Before the GUI opens, `test_full_pipeline.py` builds the scene once headless (a 
 
 ## TAMPURA find_dice Scenes
 
-The `tampura_bridge/` package runs the pipeline inside TAMPURA's find_dice task. `run_bridge_on_finddice.py --global-seed N` seeds the process as TAMPURA's own runner does, lets TAMPURA build its world, and hands that world to `TampuraWorldEnv` (`tampura_bridge/env_adapter.py`), a `BoxelTestEnv` subclass that adopts TAMPURA's executing client. `run tampura -Seed N` starts it from the launcher (`-Headless` for no GUI). The driver also takes `--look` (default `boxel`), `--eye` (default `arm`) and `--interior-regions` (default `on`) (the launcher's `-Look` and `-Eye`); see Camera Model and [Look and Arm Camera](Look_and_Arm_Camera). 
+The `tampura_bridge/` package runs the pipeline inside TAMPURA's find_dice task. `run_bridge_on_finddice.py --global-seed N` seeds the process as TAMPURA's own runner does, lets TAMPURA build its world, and hands that world to `TampuraWorldEnv` (`tampura_bridge/env_adapter.py`), a `BoxelTestEnv` subclass that adopts TAMPURA's executing client. `run tampura -Seed N` starts it from the launcher (`-Headless` for no GUI). The driver also takes `--look` (default `boxel`), `--eye` (default `arm`) and `--interior-regions` (default `on`) (the launcher's `-Look` and `-Eye`); see Camera Model and [Look and Arm Camera](Look_and_Arm_Camera).
 
 ### The Scenes
 
