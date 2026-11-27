@@ -13,7 +13,7 @@ This page covers three optional features of the pipeline and one pipeline-wide r
 | Interior regions: a hiding region under an object whose class declares a cavity. | `--interior-regions off\|on` | `off`: **no interior region is made**. |
 | Region reach aim: a pick out of a hiding region aims at the region's reachable part when its centre is out of reach. | none | Always on. |
 
-With none of the three switches given, the look, eye and interior modules change nothing in a run; the region reach aim in `planning/streams.py` applies in every run. `--eye arm` requires a look (`--look boxel` or `--look centred`), and a look requires the M8 model tweak (`--m8 on`, its default); see [Planning System](Planning_System) for M8.
+The defaults in this table are those of `test_full_pipeline.py`; the TAMPURA bridge driver defaults to `boxel`, `arm` and `on`. In a `test_full_pipeline.py` run with none of the three switches given, the look, eye and interior modules change nothing; the region reach aim in `planning/streams.py` applies in every run. `--eye arm` requires a look (`--look boxel` or `--look centred`), and a look requires the M8 model tweak (`--m8 on`, its default); see [Planning System](Planning_System) for M8.
 
 | File | Role | Main functions or classes |
 |------|------|---------------------------|
@@ -42,7 +42,7 @@ With none of the three switches given, the look, eye and interior modules change
 
 ## The Arm Camera as the Robot's Eye
 
-**Off by default.** With `--eye fixed` (the default) the robot's overview camera is the fixed scene camera of [Scene Environment](Scene_Environment), and `sensing/arm_eye.py` is never called. Everything in this section applies to `--eye arm` only.
+**Off by default in `test_full_pipeline.py`.** With `--eye fixed` (the default there; the bridge driver defaults to `arm`) the robot's overview camera is the fixed scene camera of [Scene Environment](Scene_Environment), and `sensing/arm_eye.py` is never called. Everything in this section applies to `--eye arm` only.
 
 With `--eye arm` the overview camera of the pipeline is the camera on the Panda's hand. The first image is taken with the arm at its start configuration, and every later image is taken where the arm stands. The fixed camera feeds nothing to the robot.
 
@@ -50,7 +50,7 @@ With `--eye arm` the overview camera of the pipeline is the camera on the Panda'
 
 | Flag | Values | Default | Meaning |
 |------|--------|---------|---------|
-| `--eye` | `fixed`, `arm` | `fixed` | Which camera is the overview camera. Defined in `pipeline_args.py` and in `tampura_bridge/run_bridge_on_finddice.py`. |
+| `--eye` | `fixed`, `arm` | `fixed` | Which camera is the overview camera. Defined in `pipeline_args.py` and in `tampura_bridge/run_bridge_on_finddice.py`, where the default is `arm`. |
 | `--eye-start-joints` | seven joint angles in radians, comma separated | empty | The start configuration of `--eye arm`; it also becomes `q_home`. Defined in `pipeline_args.py` only. |
 | `-Eye` (`run.ps1`) | `fixed`, `arm` | empty | `run boxels -Look boxel -Eye arm` passes `--eye arm`, `-Eye fixed` passes nothing there, and `run boxels` refuses `-Eye arm` without a look. `run tampura` uses the arm camera without any option (the driver's default); `-Eye fixed` passes `--eye fixed`. |
 
@@ -129,14 +129,14 @@ Bodies inside the image hide what is behind them; that part is done by the shado
 
 ## The Look Action
 
-**Off by default.** With `--look off` (the default) the planner reads the live domain, or M8's generated domain, and plans with `sense` and `observe` as described in [Planning System](Planning_System) and [PDDL Domain Reference](PDDL_Domain_Reference). `--look boxel` or `--look centred` replaces both actions by one action, `look`: with the arm standing at a configuration `?q` (reached by a `move`), the wrist camera renders once and the outcome is written into the belief.
+**Off by default in `test_full_pipeline.py`.** With `--look off` (the default there; the bridge driver defaults to `boxel`) the planner reads the live domain, or M8's generated domain, and plans with `sense` and `observe` as described in [Planning System](Planning_System) and [PDDL Domain Reference](PDDL_Domain_Reference). `--look boxel` or `--look centred` replaces both actions by one action, `look`: with the arm standing at a configuration `?q` (reached by a `move`), the wrist camera renders once and the outcome is written into the belief.
 
 ### The switch
 
 | Flag | Values | Default | Meaning |
 |------|--------|---------|---------|
-| `--look` | `off`, `on`, `boxel`, `centred` | `off` | `on` is the same as `boxel`. Defined in `pipeline_args.py` and `tampura_bridge/run_bridge_on_finddice.py`. |
-| `-Look` (`run.ps1`) | `boxel`, `centred`, `on` | empty | `run boxels -Look boxel` passes `--look boxel`. `run tampura` looks from a boxel without any option (the driver's default); `-Look off`, together with `-Eye fixed`, selects sense and observe. |
+| `--look` | `off`, `on`, `boxel`, `centred` | `off` | `on` is the same as `boxel`. Defined in `pipeline_args.py` and `tampura_bridge/run_bridge_on_finddice.py`, where the default is `boxel`. |
+| `-Look` (`run.ps1`) | `off`, `boxel`, `centred`, `on` | empty | `run boxels -Look boxel` passes `--look boxel`. `run tampura` looks from a boxel without any option (the driver's default); `-Look off`, together with `-Eye fixed`, selects sense and observe. |
 
 `look_domain.mode_of` maps a flag value to `off`, `boxel` or `centred`. A look needs `--m8 on`: `modes_from_args` raises `ValueError` otherwise, because the look builds on M8's pose-gated pick (`obj_pose_known`). `check_domain_matches_switches` also raises if the loaded domain file does not match `--look`.
 
@@ -246,7 +246,7 @@ Loop rules in `do_look` (`test_full_pipeline.py`, the `look` step of the plan's 
 
 ## Interior Regions
 
-**Off by default.** A hiding region is normally the space behind an object as the camera sees it ([Spatial Reasoning](Spatial_Reasoning)); an OBJECT boxel is solid, so the space its box takes is no hiding place. With `--interior-regions on`, an object whose class is declared to have a cavity that holds a target class owns one more hiding region, of kind `interior`: the space under it. With `--interior-regions off` (the default) `interior_regions.ENABLED` is `False` and the module does nothing. `main()` sets the switch from the flag at the start of every run (`interior_regions.configure`), which also clears the run's log notes. The flag exists in `pipeline_args.py` and in `tampura_bridge/run_bridge_on_finddice.py`; `run.ps1` has no parameter for it.
+**Off by default in `test_full_pipeline.py`, on in the bridge driver.** A hiding region is normally the space behind an object as the camera sees it ([Spatial Reasoning](Spatial_Reasoning)); an OBJECT boxel is solid, so the space its box takes is no hiding place. With `--interior-regions on`, an object whose class is declared to have a cavity that holds a target class owns one more hiding region, of kind `interior`: the space under it. With `--interior-regions off` (the default of `test_full_pipeline.py`) `interior_regions.ENABLED` is `False` and the module does nothing. `main()` sets the switch from the flag at the start of every run (`interior_regions.configure`), which also clears the run's log notes. The flag exists in `pipeline_args.py` and in `tampura_bridge/run_bridge_on_finddice.py`; `run.ps1` has no parameter for it.
 
 ### Declaration
 
@@ -324,7 +324,7 @@ In an adopted world the arm already stands at TAMPURA's home, so `--eye arm` sta
 | `tests/test_arm_eye.py` | The geometry of `sensing/arm_eye.py`: the camera pose, the frame test, unseen fine cells, merging, box difference. |
 | `tests/test_eye_switch.py` | The flag and its rule, the start configuration, the first image pixel for pixel, the unseen regions, `main()` driven up to the first plan-twin sync, the launcher; with `--eye fixed` none of it runs. |
 | `tests/test_eye_follow.py` | After the first image every env render is the wrist camera at the arm's pose; `frame_judgement` cases and the checks that use it; a body registered later casts from the camera that saw it; `view_pose` and `in_frame`; the render audit's rule and hook. |
-| `tests/test_eye_wiring.py` | Source-level checks: the follow is installed once under `--eye arm`, the planner gets no camera, no census runs, the bridge passes `--eye arm` only, the gate's empty matrices, the launcher. |
+| `tests/test_eye_wiring.py` | Source-level checks: the follow is installed once under `--eye arm`, the planner gets no camera, no census runs, the bridge driver takes `--eye` and passes and records its value always, the gate's empty matrices, the launcher. |
 | `tests/test_eye_images.py` | The eye images (`eye_<k>_camera.png`, `eye_<k>_gui.png`) are written only with `--save-screenshots on` (default `off`), and `BOXEL_EYE_IMAGES=0` in the environment vetoes them even then (`world_eye.images_wanted`). |
 | `tests/test_look_domain.py` | The generated boxel look domain is current and tight, and PDDLStream plans with it. |
 | `tests/test_look_centred.py` | The centred domain, `CENTRED_SPEC` against the PDDL, the planner's centred init, the handler on a synthetic scene, and `ObserveViews.look_configs` with standoffs, offsets and `max_configs`. |
