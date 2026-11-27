@@ -349,7 +349,7 @@ Both looks are optimistic like `sense`: the effect assumes `?o` is found at `?h`
 
 ### In the Bridge
 
-`tools/gen_bridge_domain.py` generates all three derived files. `python tools/bridge_gates.py domain` (gate G10) regenerates the M8 domain and both look domains and compares each with the file on disk; the ledger gate recomputes the expected sha of a run's domain from the `look` switch in its `domain` row. The bridge's policy picks the domain file from the `look` and `m8` switches (`--look` is `off` by default in `tampura_bridge/run_bridge_on_finddice.py`), and the runtime hook compares the planner's domain text with that declared file.
+`tools/gen_bridge_domain.py` generates all three derived files. `python tools/bridge_gates.py domain` (gate G10) regenerates the M8 domain and both look domains and compares each with the file on disk; the ledger gate recomputes the expected sha of a run's domain from the `look` switch in its `domain` row. The bridge's policy picks the domain file from the `look` and `m8` switches (`--look` is `boxel` by default in `tampura_bridge/run_bridge_on_finddice.py`, `off` in `test_full_pipeline.py`), and the runtime hook compares the planner's domain text with that declared file.
 
 ---
 

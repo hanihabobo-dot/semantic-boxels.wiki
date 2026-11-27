@@ -4,7 +4,7 @@
 
 ## Overview
 
-This page documents the key design decisions in the Semantic Boxels system, their rationale, and where they deviate from the original thesis proposal. Each decision is grounded in practical constraints (PDDLStream limitations, simulation fidelity, development time) and in established patterns from the TAMP literature. It describes the code at commit `3bacfba` (2026-11-27, branch `main`).
+This page documents the key design decisions in the Semantic Boxels system, their rationale, and where they deviate from the original thesis proposal. Each decision is grounded in practical constraints (PDDLStream limitations, simulation fidelity, development time) and in established patterns from the TAMP literature. It describes the code at commit `cdc63b1` (2026-11-27, branch `main`).
 
 Accepted simplifications of the thesis are recorded in `THESIS_NOTES.md` (21 numbered sections; the repository carried it as `notes/THESIS_NOTES.md` until 25 November 2026 and keeps it in its history only); proposal alignment gaps are tracked as **PA-\*** items on [Known Issues and Roadmap](Known_Issues_and_Roadmap). Section references below (for example *§5*) point to `THESIS_NOTES.md`. Where a section there describes a state the code does not have (the constraint weld in §2, oracle detection in §1) or quotes other values (the action costs in §17), the code is authoritative and this page gives the code's values. The decisions of the paper work (the model tweaks, the TAMPURA bridge and its gates) are recorded in `docs/PAPER_AUDIT.txt`.
 
@@ -74,7 +74,7 @@ On our scenes the camera sits at `[0.1, -0.8, 0.7]` looking at `[0.1, 0.0, 0.5]`
 
 ## One Look Action instead of Sense and Observe
 
-**Decision:** `--look boxel` (or `--look centred`) replaces `sense` and `observe` with one `look` action; the default is `--look off`, which keeps both.
+**Decision:** `--look boxel` (or `--look centred`) replaces `sense` and `observe` with one `look` action; the default is `--look off`, which keeps both. The TAMPURA bridge's driver, and so `run tampura`, has other defaults: `--look boxel`, `--eye arm` and `--interior-regions on`.
 
 The look is a single action that carries `sense`'s knowledge effects and `observe`'s pose effects: a look at an object's own boxel does `observe`'s job, so the look domains keep no `observe`. `--look centred` is the reference look that uses no boxel model (the camera straight over the object the look is about, `observe`'s rule); `--look boxel` chooses the viewpoint from a lattice of camera poses inside a free-space boxel (`sensing/look_views.py`) and is the attempt to improve on the reference by using boxels. Both need `--m8 on`, and each loads its own generated domain (`planning/look_domain.py`, `sensing/look_action.py`). See [Look and Arm Camera](Look_and_Arm_Camera).
 
@@ -82,7 +82,7 @@ The look is a single action that carries `sense`'s knowledge effects and `observ
 
 ## Hollow Objects and the Reach Aim
 
-**Decision:** An object whose class declares a cavity gets one more hiding region, the space under it (`--interior-regions on`, default `off`), and a pick out of a shadow region is aimed at the region's reachable part.
+**Decision:** An object whose class declares a cavity gets one more hiding region, the space under it (`--interior-regions on`, default `off`), and a pick out of a shadow region is aimed at the region's reachable part. The TAMPURA bridge's driver has `--interior-regions on` by default.
 
 The shadow model casts regions behind objects, never under them, so a target lying under an upside-down cup is in none of them. With the switch on, a class that declares a cavity (`HOLLOW_CAVITY` in `tampura_bridge/task_spec.py`, measured once from the collision mesh) gives each of its objects a region `interior_of_<object>` at table height, unknown until the object is moved and the space is looked at (`world/interior_regions.py`). Scenes of our own declare no cavity and get no such region. The switch is off by default: no scene of our own declares a cavity, and on find_dice the declared cavity is a model addition. See [Look and Arm Camera](Look_and_Arm_Camera).
 

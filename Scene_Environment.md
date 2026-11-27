@@ -295,7 +295,7 @@ Before the GUI opens, `test_full_pipeline.py` builds the scene once headless (a 
 
 ## TAMPURA find_dice Scenes
 
-The `tampura_bridge/` package runs the pipeline inside TAMPURA's find_dice task. `run_bridge_on_finddice.py --global-seed N` seeds the process as TAMPURA's own runner does, lets TAMPURA build its world, and hands that world to `TampuraWorldEnv` (`tampura_bridge/env_adapter.py`), a `BoxelTestEnv` subclass that adopts TAMPURA's executing client. `run tampura -Seed N` starts it from the launcher (`-Headless` for no GUI). The driver also takes `--look`, `--eye` and `--interior-regions` (the launcher's `-Look`, `-Eye arm`); see Camera Model and [Look and Arm Camera](Look_and_Arm_Camera).
+The `tampura_bridge/` package runs the pipeline inside TAMPURA's find_dice task. `run_bridge_on_finddice.py --global-seed N` seeds the process as TAMPURA's own runner does, lets TAMPURA build its world, and hands that world to `TampuraWorldEnv` (`tampura_bridge/env_adapter.py`), a `BoxelTestEnv` subclass that adopts TAMPURA's executing client. `run tampura -Seed N` starts it from the launcher (`-Headless` for no GUI). The driver also takes `--look` (default `boxel`), `--eye` (default `arm`) and `--interior-regions` (default `on`) (the launcher's `-Look` and `-Eye`); see Camera Model and [Look and Arm Camera](Look_and_Arm_Camera). 
 
 ### The Scenes
 
@@ -348,7 +348,7 @@ The system has one scene camera, called the eye in the logs, which carries all p
 | `fixed` | A fixed camera that never moves during a run (Fixed Scene Camera). With M8 on, the hand's wrist camera is a second camera for `observe` (Wrist Camera). | yes |
 | `arm` | No fixed camera. Every image comes from the camera on the arm's hand, where the arm stands (Arm Camera). Needs `--look boxel` or `--look centred`, because sense is the fixed camera's action. | |
 
-`run boxels` and `run tampura` take `-Eye arm` (with `-Look boxel` or `-Look centred`). The mechanics of following the arm and of the look action are on [Look and Arm Camera](Look_and_Arm_Camera).
+`run boxels` and `run tampura` take `-Eye arm` (with `-Look boxel` or `-Look centred`). The mechanics of following the arm and of the look action are on [Look and Arm Camera](Look_and_Arm_Camera). `run tampura` has the look from a boxel and the arm camera by default.
 
 ### Fixed Scene Camera
 
@@ -524,6 +524,6 @@ The server answers `GET` only and serves no file of the disk (`/`, `/art`, `/sta
 
 ---
 
-*This page describes the code as committed (commit `3bacfba`).*
+*This page describes the code as committed (commit `cdc63b1`).*
 
 [Back to Home](Home)

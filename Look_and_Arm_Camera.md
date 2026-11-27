@@ -52,7 +52,7 @@ With `--eye arm` the overview camera of the pipeline is the camera on the Panda'
 |------|--------|---------|---------|
 | `--eye` | `fixed`, `arm` | `fixed` | Which camera is the overview camera. Defined in `pipeline_args.py` and in `tampura_bridge/run_bridge_on_finddice.py`. |
 | `--eye-start-joints` | seven joint angles in radians, comma separated | empty | The start configuration of `--eye arm`; it also becomes `q_home`. Defined in `pipeline_args.py` only. |
-| `-Eye` (`run.ps1`) | `fixed`, `arm` | empty | `run boxels -Look boxel -Eye arm` and `run tampura -Look boxel -Eye arm` pass `--eye arm`; `-Eye fixed` passes nothing. The launcher refuses `-Eye arm` without `-Look`. |
+| `-Eye` (`run.ps1`) | `fixed`, `arm` | empty | `run boxels -Look boxel -Eye arm` passes `--eye arm`, `-Eye fixed` passes nothing there, and `run boxels` refuses `-Eye arm` without a look. `run tampura` uses the arm camera without any option (the driver's default); `-Eye fixed` passes `--eye fixed`. |
 
 `arm_eye.check_mode(eye, look_mode)` is the rule: `--eye` must be `fixed` or `arm`, and `arm` needs `--look boxel` or `--look centred`, because `sense` is the fixed camera's action and without a look nothing in the domain could put the arm camera anywhere. `modes_from_args` in `test_full_pipeline.py` calls it while it reads the switches, before the scene is built.
 
@@ -136,7 +136,7 @@ Bodies inside the image hide what is behind them; that part is done by the shado
 | Flag | Values | Default | Meaning |
 |------|--------|---------|---------|
 | `--look` | `off`, `on`, `boxel`, `centred` | `off` | `on` is the same as `boxel`. Defined in `pipeline_args.py` and `tampura_bridge/run_bridge_on_finddice.py`. |
-| `-Look` (`run.ps1`) | `boxel`, `centred`, `on` | empty | `run boxels -Look boxel` and `run tampura -Look boxel` pass `--look boxel`. |
+| `-Look` (`run.ps1`) | `boxel`, `centred`, `on` | empty | `run boxels -Look boxel` passes `--look boxel`. `run tampura` looks from a boxel without any option (the driver's default); `-Look off`, together with `-Eye fixed`, selects sense and observe. |
 
 `look_domain.mode_of` maps a flag value to `off`, `boxel` or `centred`. A look needs `--m8 on`: `modes_from_args` raises `ValueError` otherwise, because the look builds on M8's pose-gated pick (`obj_pose_known`). `check_domain_matches_switches` also raises if the loaded domain file does not match `--look`.
 
@@ -306,7 +306,7 @@ With a look, `standing_cover_of(registry, region)` returns an interior region's 
 
 | Item | What the code does |
 |------|--------------------|
-| `tampura_bridge/run_bridge_on_finddice.py` | Takes `--look` (`off`, `on`, `boxel`, `centred`; default `off`), `--eye` (`fixed`, `arm`; default `fixed`) and `--interior-regions` (`off`, `on`; default `off`). All three are always recorded in the episode's switches, at their defaults too; a record written before this rule has no `look` or `eye` key where they were off and fixed. It has no `--eye-start-joints`. |
+| `tampura_bridge/run_bridge_on_finddice.py` | Takes `--look` (`off`, `on`, `boxel`, `centred`; default `boxel`), `--eye` (`fixed`, `arm`; default `arm`) and `--interior-regions` (`off`, `on`; default `on`), so with no option it runs another mode than `test_full_pipeline.py`, whose defaults are `off`, `fixed` and `off`. All three are always recorded in the episode's switches, at their defaults too; a record written before this rule has no `look` or `eye` key where they were off and fixed. It has no `--eye-start-joints`. |
 | `tampura_bridge/policy.py` | Chooses the domain file: `look_domain.domain_file` when a look is on, else `m8_domain.domain_file`. With `eye = arm` it declares no fixed eye to the gate hooks: the camera view and projection are empty tuples, so gate G20 lets through only the wrist cameras at their forward-kinematics pose (an absent value would leave every render unchecked). |
 | `tampura_bridge/env_adapter.py` | Sets `cavity` on the five cup classes from `task_spec.HOLLOW_CAVITY` (used only with `--interior-regions on`). |
 | `tampura_bridge/tests/test_arm_eye_home.py` | Checks `arm_eye.TAMPURA_HOME_JOINTS` against TAMPURA's `DEFAULT_ARM_POS`. |
