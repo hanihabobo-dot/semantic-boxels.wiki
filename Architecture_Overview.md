@@ -69,6 +69,8 @@ graph TD
         telemetry["console/telemetry.py"]
         world_counts["world/world_counts.py"]
         world_eye["world/world_eye.py"]
+        gui_page["console/gui_page.py"]
+        page_boxels["console/page_boxels.py"]
     end
     subgraph eval["Evaluation (offline)"]
         eval_runner["evaluation/eval_runner.py"]
@@ -216,6 +218,12 @@ graph TD
     streams --> slip_fixes
     robot_utils --> slip_fixes
     pose_belief --> slip_fixes
+    boxel_env --> gui_page
+    world_setup --> gui_page
+    world_setup --> page_boxels
+    test_full_pipeline -.-> gui_page
+    page_boxels --> boxel_data
+    page_boxels --> visualization
     collect_eval_corpus --> boxel_env
     eval_runner -. subprocess .-> test_full_pipeline
     eval_plotter -. reads CSV .-> eval_runner
