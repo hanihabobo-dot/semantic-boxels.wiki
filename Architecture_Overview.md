@@ -566,7 +566,7 @@ The observers read state and write files or terminal lines. None of them feeds t
 | `tools/fd_defaults_table.py` | CLI utility | The table of the `find_dice` check of the candidate default switch sets, from the job folders of `tools/cluster/fd_defaults.sbatch`: success and no-plan counts, losses per carry (Fisher's exact test, Clopper-Pearson intervals), paired McNemar tests, planning and wall time. Standard library only; the shipped scenes and the generated scenes are never pooled |
 | `tools/cu_eval.py`, `tools/cluster/cu_t.py` | CLI utility, driver | TAMPURA on its own `class_uncertain` task, one process per episode: `cu_t.py` runs TAMPURA's `run_planner.py` as it is, in TAMPURA's own virtual environment, plus one read of its world after the rollout; `cu_eval.py` builds the scratch directory, runs the episodes of one job (`--seeds`, `--reps`, `--cap`) and counts the rows (`--report`) |
 | `tools/memwatch.py` | Library | Memory readings and limits for the evaluation harnesses: `/proc` readers and the per-episode `mem` fields (MemAvailable at start, end and minimum, peak resident set, children high-water mark, leftover processes), with a low-memory stop. Standard library only |
-| `tools/p6_slots.py`, `tools/p6_report.py`, `tools/p6_smoke_check.py`, `tools/p6_merge_scenes.py`, `tools/cluster/p6_run.py` | CLI utilities | The tabletop benchmark of the current code against the thesis commit: the seed slots (`p6_slots.py`), one slot run through each arm's own `evaluation/eval_runner.py` (`p6_run.py`), the verdict of the smoke cells (`p6_smoke_check.py`), the report over the job folders (`p6_report.py`) and the merge of freshly generated `find_dice` scenes into the scene folder and its manifest (`p6_merge_scenes.py`) |
+| `tools/p6_slots.py`, `tools/p6_report.py`, `tools/p6_smoke_check.py`, `tools/p6_merge_scenes.py`, `tools/cluster/p6_run.py` | CLI utilities | The tabletop benchmark of the current code against the thesis commit: the seed slots (`p6_slots.py`), one slot run through each arm's own runner (`evaluation/eval_runner.py`, or `eval_runner.py` at the root of a commit from before the folder layout) (`p6_run.py`), the verdict of the smoke cells (`p6_smoke_check.py`), the report over the job folders (`p6_report.py`) and the merge of freshly generated `find_dice` scenes into the scene folder and its manifest (`p6_merge_scenes.py`) |
 | `tools/p6_view.py`, `tools/p6_view.ps1` | CLI utility, PowerShell wrapper | Prints the commands for watching the arms of a comparison in the GUI; it opens no window and starts no episode |
 | `tools/draw_equiv_run.py`, `tools/draw_equiv_compare.py` | CLI utilities | The check that `-Draw` changes nothing the run does or sees: a bridge run with every camera image hashed, and the record-for-record comparison of two such runs |
 | `tools/gen_bridge_domain.py` | CLI utility | Writes `pddl/domain_pddlstream_m8.pddl` from the live domain and M8's delta; with `--look` it writes `pddl/domain_pddlstream_look.pddl`, with `--look-centred` `pddl/domain_pddlstream_look_centred.pddl` (`--check` reports a stale file) |
@@ -649,13 +649,13 @@ Every run writes a directory `logs/run_<timestamp>/` (git-ignored). Bridge runs 
 
 ### Records outside the repository
 
-The `archive/` directory (closed audits, the evidence of the bridge plan and of its numbered records, the first bridge) is kept locally and is git-ignored; it is not part of the repository. Where this wiki names a path under `archive/`, the file is one of those local records. The commits up to 22 November 2026 still carry them.
+The `archive/` directory (closed audits, the evidence of the bridge plan and of its numbered records, the first bridge) is kept locally and is git-ignored; it is not part of the repository. Where this wiki names a path under `archive/`, the file is one of those local records; a `run tampura` also writes its run folders under `archive/` on the machine it runs on. The commits up to 22 November 2026 still carry them.
 
 ---
 
 ## File Structure
 
-The wiki pages (**this documentation**) live in a **separate** wiki Git repository, cloned adjacent to the code repo as `../pybullet.wiki/`, not under `Semantic_Boxels/wiki/`. PDDLStream is a sibling checkout, `../pddlstream_lib/`. The pipeline runs in WSL; the PowerShell scripts start it from Windows.
+The wiki pages (**this documentation**) live in a **separate** wiki Git repository, cloned adjacent to the code repo as `../pybullet.wiki/`, not inside the code repository. PDDLStream is a sibling checkout, `../pddlstream_lib/`. The pipeline runs in WSL; the PowerShell scripts start it from Windows.
 
 ```
 semantic-boxels/                    # The code repository

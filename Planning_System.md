@@ -121,7 +121,7 @@ The facts emitted, by category (with `--look` on, the rows marked "not in look m
 
 The init list is shuffled before returning to avoid ordering bias in the search.
 
-> **Placement fitness is static.** `(boxel_fits ?o ?b)` is **not** a PDDLStream test stream: adaptive search re-evaluates a test stream across skeletons and refinements, and that dominated runtime. Facts are precomputed in `_build_init()` from the current registry snapshot, valid only for one `plan()` call, which is why `_build_init()` is fully rebuilt every replan. See the *BOXEL_FITS / STATIC INIT FACTS* policy in `archive/CODEBASE_AUDIT_FINAL.txt`.
+> **Placement fitness is static.** `(boxel_fits ?o ?b)` is **not** a PDDLStream test stream: adaptive search re-evaluates a test stream across skeletons and refinements, and that dominated runtime. Facts are precomputed in `_build_init()` from the current registry snapshot, valid only for one `plan()` call, which is why `_build_init()` is fully rebuilt every replan. See the *BOXEL_FITS / STATIC INIT FACTS* policy in `archive/CODEBASE_AUDIT_FINAL.txt` (a local record, not in the repository; see [Architecture Overview](Architecture_Overview#records-outside-the-repository)).
 
 ---
 
